@@ -19,7 +19,19 @@ extern "C" {
 
 // Version 1: Add tuning API
 // Version 2: expose quick tuning list separately, move to unsigned ints.
-#define MLIR_ROCK_C_API_VERSION 2
+// Version 3: mlirRockTuningSpaceCreateWithMaxNumCTAs() bounds the numCTAs the
+// tuning space tries.
+// Version 4: mlirRockTuningSpaceCreateWithOptions() takes numCTAs and
+// warp-specialization requests; mlirRockGetMaxNumCTAs() reports the arch's
+// cluster limit; mlirRockSetLDSCarveout() and mlirRockGetLDSCarveout() own the
+// `rock.lds_carveout` kernel attribute; mlirRockTuningGetKeyWithOptions() keys
+// the tuning problem by those requests.
+//
+// In this tree the version 3 and 4 entry points are compatibility
+// implementations: the options are validated but do not change the tuning
+// space, and only the driver-default carveout (-1) is accepted. A tree that
+// supports them provides the real behavior behind the same signatures.
+#define MLIR_ROCK_C_API_VERSION 4
 
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Rock, rock);
 
@@ -38,6 +50,45 @@ DEFINE_C_API_STRUCT(MlirRockTuningKey, const void);
 // Create full range of the tuning params space
 MLIR_CAPI_EXPORTED MlirRockTuningSpace
 mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind);
+
+// Like mlirRockTuningSpaceCreate, but the full and exhaustive spaces try numCTAs
+// values 1, 2, 4, ... up to `maxNumCTAs`, capped by what the arch supports.
+MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithMaxNumCTAs(
+    MlirModule module, RocmlirTuningParamSetKind kind, int64_t maxNumCTAs);
+
+// What a caller can ask of the tuning space. All fields default to 0, which
+// leaves the space as mlirRockTuningSpaceCreate would build it.
+typedef struct RocmlirTuningSpaceOptions {
+  // Same as the argument of mlirRockTuningSpaceCreateWithMaxNumCTAs.
+  int64_t maxNumCTAs;
+  // 0: leave numCTAs to the space. 1: only unclustered candidates. A power of
+  // two N > 1: candidates also appear with min(N, the arch maximum) CTAs.
+  int64_t numCTAsRequest;
+  RocmlirWarpSpecializeMode warpSpecialize;
+} RocmlirTuningSpaceOptions;
+
+// Like mlirRockTuningSpaceCreate, honoring `options`. Returns a null space
+// (ptr == NULL) if `options` is invalid: a negative or non-power-of-two
+// numCTAsRequest, or an unknown warpSpecialize mode.
+MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithOptions(
+    MlirModule module, RocmlirTuningParamSetKind kind,
+    const RocmlirTuningSpaceOptions *options);
+
+// The largest number of CTAs in a cluster `arch` can launch; 1 if it has no
+// multi-CTA launch.
+MLIR_CAPI_EXPORTED int64_t mlirRockGetMaxNumCTAs(MlirStringRef arch);
+
+// Request an L1/LDS carveout for every kernel in `module`: -1 for the driver
+// default (no carveout), otherwise a percentage in [0, 100]. The caller must
+// launch with the same value (read it back with mlirRockGetLDSCarveout).
+// Returns false, with a diagnostic, if the value is invalid or unsupported.
+MLIR_CAPI_EXPORTED bool mlirRockSetLDSCarveout(MlirModule module,
+                                               int32_t carveout);
+
+// The carveout `module` was set to, or -1 if none. Returns false, with a
+// diagnostic, if the module carries an invalid or conflicting carveout.
+MLIR_CAPI_EXPORTED bool mlirRockGetLDSCarveout(MlirModule module,
+                                               int32_t *carveout);
 
 // Returns the number of parameters in the given tuning space.
 MLIR_CAPI_EXPORTED unsigned
@@ -127,6 +178,13 @@ bool mlirRockTuningSetFromTable(MlirRockTuningTable perfTable,
 // happen), returns (size_t)(-1).
 MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
                                                size_t bufLen);
+
+// Like mlirRockTuningGetKey, but the key also records the numCTAs and
+// warp-specialization requests in `options`, so a config tuned under one request
+// is not reused under another. NULL `options` is the plain key.
+MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
+    MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
+    size_t bufLen);
 
 // Checks whether input or output fusion is legal or not
 MLIR_CAPI_EXPORTED
