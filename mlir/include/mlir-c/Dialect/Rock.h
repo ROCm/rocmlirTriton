@@ -51,8 +51,9 @@ DEFINE_C_API_STRUCT(MlirRockTuningKey, const void);
 MLIR_CAPI_EXPORTED MlirRockTuningSpace
 mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind);
 
-// Like mlirRockTuningSpaceCreate, but the full and exhaustive spaces try numCTAs
-// values 1, 2, 4, ... up to `maxNumCTAs`, capped by what the arch supports.
+// Like mlirRockTuningSpaceCreate, but the full and exhaustive spaces try
+// numCTAs values 1, 2, 4, ... up to `maxNumCTAs`, capped by what the arch
+// supports.
 MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithMaxNumCTAs(
     MlirModule module, RocmlirTuningParamSetKind kind, int64_t maxNumCTAs);
 
@@ -180,8 +181,8 @@ MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
                                                size_t bufLen);
 
 // Like mlirRockTuningGetKey, but the key also records the numCTAs and
-// warp-specialization requests in `options`, so a config tuned under one request
-// is not reused under another. NULL `options` is the plain key.
+// warp-specialization requests in `options`, so a config tuned under one
+// request is not reused under another. NULL `options` is the plain key.
 MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
     MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
     size_t bufLen);
