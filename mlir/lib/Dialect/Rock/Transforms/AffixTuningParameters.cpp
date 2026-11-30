@@ -65,8 +65,8 @@ LogicalResult AffixTuningParameters::validateRockAttributes(func::FuncOp func) {
       EnableSplitKForTuningAttr::getMnemonic(),
       ArchAttr::getMnemonic(),
       KernelAttr::getMnemonic(),
-      ElementwiseAttr::getMnemonic(),
-      ReduceAttr::getMnemonic(),
+      NonGemmAttr::getMnemonic(),
+      NonGemmParamsAttr::getFuncAttrName(),
       ConvKernelAttr::getMnemonic(),
       NumCUAttr::getMnemonic(),
       NumChipletsAttr::getMnemonic(),
@@ -76,6 +76,7 @@ LogicalResult AffixTuningParameters::validateRockAttributes(func::FuncOp func) {
       UseOptimizeEpilogueAttr::getMnemonic(),
       GridSizeAttr::getMnemonic(),
       CpuVerifierAttr::getMnemonic(),
+      Float16AccAttr::getMnemonic(),
   };
   static const llvm::StringSet<> knownArgRockAttrs = {
       PrefillAttr::getMnemonic(),
