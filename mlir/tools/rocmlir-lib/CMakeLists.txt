@@ -62,11 +62,6 @@ if(BUILD_FAT_LIBROCKCOMPILER)
               $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${__library}.lib>)
     endforeach()
 
-    target_link_libraries(${LIBRARY_NAME}
-        INTERFACE
-            $<BUILD_INTERFACE:dlfcn>
-            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/dlfcn.lib>)
-
     # TRITON_LIBS only contains OBJECT libs, which are already embedded into rocMLIR libs
     # Link only static libraries produced by Triton (may be needed in future)
     # TODO: Cleanup if not used for some time
@@ -93,9 +88,6 @@ if(BUILD_FAT_LIBROCKCOMPILER)
             DESTINATION lib/llvm)
 
     rocm_install(FILES ${__rocmlir_libraries}
-            DESTINATION lib)
-
-    rocm_install(FILES $<TARGET_FILE:dlfcn>
             DESTINATION lib)
 
     rocm_install(FILES ${__triton_libraries}
