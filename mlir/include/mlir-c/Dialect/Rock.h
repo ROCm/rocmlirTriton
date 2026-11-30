@@ -19,19 +19,17 @@ extern "C" {
 
 // Version 1: Add tuning API
 // Version 2: expose quick tuning list separately, move to unsigned ints.
-// Version 3: mlirRockTuningSpaceCreateWithMaxNumCTAs() bounds the numCTAs the
-// tuning space tries.
-// Version 4: mlirRockTuningSpaceCreateWithOptions() takes numCTAs and
+// Version 3: mlirRockTuningSpaceCreateWithOptions() takes numCTAs and
 // warp-specialization requests; mlirRockGetMaxNumCTAs() reports the arch's
 // cluster limit; mlirRockSetLDSCarveout() and mlirRockGetLDSCarveout() own the
 // `rock.lds_carveout` kernel attribute; mlirRockTuningGetKeyWithOptions() keys
 // the tuning problem by those requests.
 //
-// In this tree the version 3 and 4 entry points are compatibility
-// implementations: the options are validated but do not change the tuning
-// space, and only the driver-default carveout (-1) is accepted. A tree that
-// supports them provides the real behavior behind the same signatures.
-#define MLIR_ROCK_C_API_VERSION 4
+// In this tree the version 3 entry points are compatibility implementations:
+// the options are validated but do not change the tuning space, and only the
+// driver-default carveout (-1) is accepted. A tree that supports them provides
+// the real behavior behind the same signatures.
+#define MLIR_ROCK_C_API_VERSION 3
 
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Rock, rock);
 
@@ -51,17 +49,9 @@ DEFINE_C_API_STRUCT(MlirRockTuningKey, const void);
 MLIR_CAPI_EXPORTED MlirRockTuningSpace
 mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind);
 
-// Like mlirRockTuningSpaceCreate, but the full and exhaustive spaces try
-// numCTAs values 1, 2, 4, ... up to `maxNumCTAs`, capped by what the arch
-// supports.
-MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithMaxNumCTAs(
-    MlirModule module, RocmlirTuningParamSetKind kind, int64_t maxNumCTAs);
-
 // What a caller can ask of the tuning space. All fields default to 0, which
 // leaves the space as mlirRockTuningSpaceCreate would build it.
 typedef struct RocmlirTuningSpaceOptions {
-  // Same as the argument of mlirRockTuningSpaceCreateWithMaxNumCTAs.
-  int64_t maxNumCTAs;
   // 0: leave numCTAs to the space. 1: only unclustered candidates. A power of
   // two N > 1: candidates also appear with min(N, the arch maximum) CTAs.
   int64_t numCTAsRequest;
@@ -181,8 +171,8 @@ MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
                                                size_t bufLen);
 
 // Like mlirRockTuningGetKey, but the key also records the numCTAs and
-// warp-specialization requests in `options`, so a config tuned under one
-// request is not reused under another. NULL `options` is the plain key.
+// warp-specialization requests in `options`, so a config tuned under one request
+// is not reused under another. NULL `options` is the plain key.
 MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
     MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
     size_t bufLen);

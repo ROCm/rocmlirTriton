@@ -49,11 +49,6 @@ mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind) {
   return wrap(newParams);
 }
 
-MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithMaxNumCTAs(
-    MlirModule module, RocmlirTuningParamSetKind kind, int64_t maxNumCTAs) {
-  return mlirRockTuningSpaceCreate(module, kind);
-}
-
 MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithOptions(
     MlirModule module, RocmlirTuningParamSetKind kind,
     const RocmlirTuningSpaceOptions *options) {
