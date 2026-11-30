@@ -1009,7 +1009,8 @@ static void createGemmTuningRangeQuick(TuningParamSet *newSpace,
   for (GemmParamsAttr param : tuningInfo.getTuningParameters(
            b, info.kernelType, info.gemmAType, info.gemmBType, info.arch,
            supportsSplitK, info.quantBlockSize, info.aScaleType,
-           info.bScaleType, info.siblingGemms, info.problemKey)) {
+           info.bScaleType, info.siblingGemms, info.problemKey,
+           info.aLoadElemBits, info.bLoadElemBits)) {
     // A regular-list fallback is still possible when no no-split-K list exists
     // for this architecture, so retain this as a legality safety net.
     if (!supportsSplitK && param.getSplitKFactor() > 1)
@@ -1854,8 +1855,8 @@ static void classifyQuickTuningAttributes(
 }
 
 static bool isKnownQuickTuningFunctionAttribute(StringRef name) {
-  return name == "rock.kernel" || name == "rock.elementwise" ||
-         name == "rock.reduce" || name == "rock.arch" ||
+  return name == "rock.kernel" || name == "rock.nongemm" ||
+         name == "rock.nongemm_params" || name == "rock.arch" ||
          name == "rock.num_cu" || name == "rock.num_chiplets" ||
          name == "rock.enable_splitk_for_tuning" ||
          name == "rock.input_fusions" || name == "rock.output_fusions" ||
