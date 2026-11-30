@@ -171,8 +171,8 @@ MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
                                                size_t bufLen);
 
 // Like mlirRockTuningGetKey, but the key also records the numCTAs and
-// warp-specialization requests in `options`, so a config tuned under one request
-// is not reused under another. NULL `options` is the plain key.
+// warp-specialization requests in `options`, so a config tuned under one
+// request is not reused under another. NULL `options` is the plain key.
 MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
     MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
     size_t bufLen);
