@@ -179,7 +179,8 @@ bool supportsMultiCTALaunch(StringRef arch);
 /// Returns 1 if multi-CTA is not supported.
 int64_t getMaxNumCTAs(StringRef arch);
 
-/// Get the maximum supported `kpack` perf-config value for this arch.
+/// Get the maximum supported `kpack` perf-config value for this arch. Unlike
+/// most queries here, an unknown chip is not an error: it gets 1.
 int64_t getMaxKpack(StringRef arch);
 
 /// Whether a non-power-of-two `kPerBlock` perf-config value may be used on this

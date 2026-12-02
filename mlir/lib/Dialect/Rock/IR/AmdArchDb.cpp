@@ -707,31 +707,26 @@ int64_t mlir::rock::getMaxNumCTAs(StringRef arch) {
 // validation, and applies the same unsupported policy forward to gfx950 and
 // future archs instead of generating configs that the backend should not use.
 int64_t mlir::rock::getMaxKpack(StringRef arch) {
-  // kpack != 1 is unsupported on gfx950 and gfx1250 (and any newer arch);
-  // older archs (gfx9 < gfx950, all of gfx11, gfx12 < gfx1250) still
-  // accept kpack in {1, 2}.
-  auto [chip, _] = parseArchString(arch);
-  // A target modifier like gfx1250-strict's "-strict" suffix selects a
-  // code-object variant, not a different ISA, so kpack support follows the
-  // base arch. Without this the hex parse below just fails on the suffix.
-  chip = chip.split('-').first;
-  // consume_front does double duty: it checks for the "gfx" prefix and
-  // strips it from `chip` in-place when present
-  if (!chip.consume_front("gfx"))
-    return 1; // not a gfx target -> safest
-
-  // Parse the stripped digits as hex (e.g. "950" -> n = 0x950).
-  unsigned n = 0;
-  if (chip.getAsInteger(/*radix=*/16, n))
-    return 1; // malformed id (e.g. "gfx" alone) -> safest
-
-  if (n < 0x950) // gfx9 pre-CDNA4 (e.g., gfx908/90a)
+  // kpack != 1 is unsupported from CDNA4 (gfx950) and CDNA5 (gfx1250) on;
+  // the older families still accept kpack in {1, 2}.
+  //
+  // Unlike most queries here this one tolerates an unknown chip, because the
+  // perf scripts and lit config call it on whatever device they find. An
+  // unknown chip gets the safest answer.
+  switch (getTargetFeatures(arch).getISAFamily()) {
+  case ISAFamily::CDNA2:
+  case ISAFamily::CDNA3:
+  case ISAFamily::RDNA3:
+  case ISAFamily::RDNA4m:
+  case ISAFamily::RDNA4:
     return 2;
-
-  if (0x1000 <= n && n < 0x1250) // all of gfx11 + gfx12 < gfx1250
-    return 2;
-
-  return 1; // gfx950+, gfx1250+, gfx13xx+, anything else
+  case ISAFamily::CDNA4:
+  case ISAFamily::CDNA5:
+  case ISAFamily::GFX1310:
+  case ISAFamily::Unknown:
+    return 1;
+  }
+  llvm_unreachable("unhandled ISAFamily in getMaxKpack");
 }
 
 // A non-power-of-two kPerBlock makes rock-gridwise-gemm-to-blockwise peel the

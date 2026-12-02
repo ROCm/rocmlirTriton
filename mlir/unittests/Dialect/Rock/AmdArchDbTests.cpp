@@ -671,6 +671,15 @@ TEST(AmdArchDbTest, MaxKpack) {
   EXPECT_EQ(getMaxKpack("amdgcn-amd-amdhsa:gfx1250-strict"), 1);
 }
 
+// Chips with no Triton ISA family (gfx908 / CDNA1, gfx1030 / RDNA2, ...) get
+// the safest answer rather than an error, because the perf scripts and lit
+// config ask about whatever device they run on.
+TEST(AmdArchDbTest, MaxKpackUnknownChip) {
+  EXPECT_EQ(getMaxKpack("gfx908"), 1);
+  EXPECT_EQ(getMaxKpack("gfx1030"), 1);
+  EXPECT_EQ(getMaxKpack("badarch"), 1);
+}
+
 // --- archSupportsAccelFp8 ---
 //
 // Implemented via getMatrixAccelKind, so this reflects what selectFor reports
