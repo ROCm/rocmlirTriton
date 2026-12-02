@@ -1,4 +1,5 @@
 set(ROCK_UNITTEST_SOURCES
+  AmdArchDbGoldenTests.cpp
   AmdArchDbTests.cpp
   BuilderUtilsTests.cpp
   GetRockInfoTests.cpp
