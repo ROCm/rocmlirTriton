@@ -10,7 +10,7 @@ come from the AmdArchDB pybind module (``amd_arch_db.get_wave_size`` /
   (wave_size, vgprs_per_eu)   archs                                 budget/thr at wpe=8
   ---------------------------------------------------------------------------
   (64, 512)                   gfx9xx (CDNA2-4)                      64
-  (32, 1024)                  gfx10xx (RDNA1/2), gfx1250            128
+  (32, 1024)                  gfx10xx (RDNA1/2), gfx1250, gfx1310   128
   (32, 1536)                  gfx11xx-gfx12xx (RDNA3/4)             192
 
 Each regime gets a just-fits ACCEPT and a just-overflows REJECT pair so a

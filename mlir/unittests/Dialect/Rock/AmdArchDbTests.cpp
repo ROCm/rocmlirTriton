@@ -167,7 +167,8 @@ TEST(AmdArchDbTest, VGPRsPerEU) {
   // GFX1250 has Feature1024AddressableVGPRs, not Feature1536VGPRs.
   EXPECT_EQ(getVGPRsPerEU("gfx1250"), 1024);
   EXPECT_EQ(getVGPRsPerEU("gfx1251"), 1024);
-  EXPECT_EQ(getVGPRsPerEU("gfx1310"), 1536);
+  // Nor does gfx1310 have Feature1536VGPRs in LLVM.
+  EXPECT_EQ(getVGPRsPerEU("gfx1310"), 1024);
 }
 
 // --- getWaveSize ---

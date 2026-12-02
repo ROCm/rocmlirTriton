@@ -158,7 +158,7 @@ const ArchRow kGolden[] = {
   {"gfx1250-strict", ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, T, 16, T, 1, T, F, T, T, T, F},
   {"gfx1251",        ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, T, 16, T, 1, T, F, T, T, T, F},
   // GFX1310
-  {"gfx1310", ISAFamily::GFX1310, 0, 0, F, T, 32, 192 * kKiB, 16, 1536,  32, 1, 256 * kMiB, F,  1, F, 1, T, F, F, F, F, F},
+  {"gfx1310", ISAFamily::GFX1310, 0, 0, F, T, 32, 192 * kKiB, 16, 1024,  32, 1, 256 * kMiB, F,  1, F, 1, T, F, F, F, F, F},
 };
 // clang-format on
 

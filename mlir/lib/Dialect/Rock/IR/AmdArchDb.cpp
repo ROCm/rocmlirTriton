@@ -14,9 +14,12 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/TypeUtilities.h"
 
+#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
+
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/TargetParser/AMDGPUTargetParser.h"
 
 // Triton AMD APIs: the ISA family and per-family feature gates, and the
 // MFMA / WMMA intrinsic tables.
@@ -63,6 +66,19 @@ static TargetFeatures getKnownTargetFeatures(StringRef arch) {
   if (features.getISAFamily() == ISAFamily::Unknown)
     llvm_unreachable("Unknown chip");
   return features;
+}
+
+/// LLVM's view of `arch`, for the per-chip hardware numbers Triton does not
+/// model. The wavefront size is pinned to Triton's, since wave-size-dependent
+/// answers (such as the VGPR count) have to describe the mode we compile in.
+static ROCDL::TargetInfo getLLVMTargetInfo(StringRef arch) {
+  auto [chip, _] = parseArchString(arch);
+  int waveSize = getKnownTargetFeatures(arch).getWarpSize();
+  FailureOr<ROCDL::TargetInfo> info = ROCDL::TargetInfo::get(chip, waveSize);
+  if (failed(info) || info->isUnknown())
+    llvm::report_fatal_error(llvm::Twine("LLVM does not know chip '") + chip +
+                             "'");
+  return *info;
 }
 
 std::tuple<ISAFamily, StringRef> mlir::rock::getArch(StringRef arch) {
@@ -640,54 +656,14 @@ int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
 }
 
 int64_t mlir::rock::getMaxWavesPerEU(StringRef arch) {
-  auto [isaFamily, _] = getArch(arch);
-
-  switch (isaFamily) {
-  case ISAFamily::CDNA2:
-  case ISAFamily::CDNA3:
-  case ISAFamily::CDNA4:
-    return 8;
-    break;
-  case ISAFamily::RDNA3:
-  case ISAFamily::RDNA4m:
-  case ISAFamily::RDNA4:
-  case ISAFamily::CDNA5:
-  case ISAFamily::GFX1310:
-    return 16;
-    break;
-  default:
-    return 1;
-  }
-  return 1;
+  return *getLLVMTargetInfo(arch).getMaxWavesPerEU();
 }
 
 int64_t mlir::rock::getVGPRsPerEU(StringRef arch) {
-  auto [isaFamily, chip] = getArch(arch);
-
-  switch (isaFamily) {
-  case ISAFamily::CDNA2:
-  case ISAFamily::CDNA3:
-  case ISAFamily::CDNA4:
-    return 512;
-  case ISAFamily::RDNA3:
-    // Match LLVM's coverage: getTotalNumVGPRs() in
-    // llvm/lib/Target/AMDGPU/Utils/AMDGPUBaseInfo.cpp and the
-    // Feature1536VGPRs definition / FeatureISAVersion11_* lists in
-    // llvm/lib/Target/AMDGPU/AMDGPU.td.
-    if (chip == "gfx1100" || chip == "gfx1101" || chip == "gfx1151")
-      return 1536;
-    return 1024;
-  case ISAFamily::RDNA4m:
-    return 1024;
-  case ISAFamily::RDNA4:
-  case ISAFamily::GFX1310:
-    return 1536;
-  case ISAFamily::CDNA5:
-    return 1024;
-  case ISAFamily::Unknown:
-    return 512;
-  }
-  llvm_unreachable("unhandled ISAFamily in getVGPRsPerEU");
+  ROCDL::TargetInfo info = getLLVMTargetInfo(arch);
+  return llvm::AMDGPU::getTotalNumVGPRs(info.getGPUKind(),
+                                        /*IsWave32=*/*info.getWavefrontSize() ==
+                                            32);
 }
 
 bool mlir::rock::supportsMultiCTALaunch(StringRef arch) {
