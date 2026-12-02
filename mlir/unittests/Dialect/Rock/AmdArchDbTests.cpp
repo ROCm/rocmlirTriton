@@ -194,7 +194,11 @@ TEST(AmdArchDbTest, LDSSize) {
   EXPECT_EQ(getLDSSize("gfx1170"), 65536);  // GFX1170: 64 KB (gfx11 core)
   EXPECT_EQ(getLDSSize("gfx1200"), 65536);  // RDNA4: 64 KB
   EXPECT_EQ(getLDSSize("gfx1250"), 327680); // GFX1250: 320 KB
-  EXPECT_EQ(getLDSSize("gfx1310"), 65536);  // GFX1310: 64 KB in public LLVM
+  // TODO(gfx1310): re-enable once ROCm/triton reports gfx1310's 192 KiB of
+  // LDS (TargetFeatures::getSharedMemorySize); until then it falls through to
+  // the 64 KiB default. Also re-enable kGfx1310LdsPinned in
+  // AmdArchDbGoldenTests.cpp.
+  // EXPECT_EQ(getLDSSize("gfx1310"), 196608); // GFX1310: 192 KB
 }
 
 // --- getLastLevelCacheSize ---
