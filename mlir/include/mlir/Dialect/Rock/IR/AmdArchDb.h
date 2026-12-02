@@ -100,6 +100,14 @@ bool isCDNA(StringRef arch);
 /// line, so `isCDNA` and `isRDNA` are not complements.
 bool isRDNA(StringRef arch);
 
+/// The MFMA instruction-set generation of this arch (2 for CDNA2 .. 4 for
+/// CDNA4), as Triton's MfmaIntrinsic::selectFor takes it; 0 without MFMA.
+int getMfmaVersion(StringRef arch);
+
+/// The WMMA instruction-set generation of this arch (1 for RDNA3, 2 for RDNA4,
+/// 3 for CDNA5), as Triton's WmmaIntrinsic::selectFor takes it; 0 without WMMA.
+int getWmmaVersion(StringRef arch);
+
 /// Check if hardware matrix acceleration is available for the given GEMM op.
 /// Returns true if any acceleration (MFMA, WMMA, ScaledMFMA, ScaledWMMA)
 /// is available for the operation's types on the specified architecture.

@@ -22,7 +22,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
-#include "mlir/Dialect/Rock/utility/tritonUtils.h"
 
 #include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 
@@ -67,12 +66,11 @@ struct ArchRow {
 };
 
 ArchRow snapshot(const char *chip, StringRef arch) {
-  ISAFamily family = std::get<0>(getArch(arch));
   return ArchRow{
       chip,
-      family,
-      rock::getMfmaVersion(family),
-      rock::getWmmaVersion(family),
+      std::get<0>(getArch(arch)),
+      getMfmaVersion(arch),
+      getWmmaVersion(arch),
       isCDNA(arch),
       isRDNA(arch),
       getWaveSize(arch),

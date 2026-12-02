@@ -9,7 +9,6 @@
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 
 #include "mlir/Dialect/Rock/utility/loweringUtils.h"
-#include "mlir/Dialect/Rock/utility/tritonUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
@@ -81,6 +80,14 @@ bool mlir::rock::isRDNA(StringRef arch) {
   return triton::amdgpu::isRDNA(isaFamily);
 }
 
+int mlir::rock::getMfmaVersion(StringRef arch) {
+  return mlir::getMfmaVersion(getKnownTargetFeatures(arch).getISAFamily());
+}
+
+int mlir::rock::getWmmaVersion(StringRef arch) {
+  return mlir::getWmmaVersion(getKnownTargetFeatures(arch).getISAFamily());
+}
+
 //===----------------------------------------------------------------------===//
 // Matrix Acceleration Support Detection (using Triton APIs)
 //===----------------------------------------------------------------------===//
@@ -137,13 +144,6 @@ static bool hasMfmaSupport(Location loc, int mfmaVersion, Type elemA,
   return false;
 }
 
-/// Types the gfx1250 scaled WMMA path can lower. The f8f6f4 instruction
-/// also encodes f6E2M3FN and f6E3M2FN, but Triton's scaled-WMMA lowering
-/// rejects FP6, so those types stay off this path.
-static bool isScaledWmmaType(Type type) {
-  return isa<Float8E4M3FNType, Float8E5M2Type, Float4E2M1FNType>(type);
-}
-
 /// Check if scaled WMMA is supported for the given types.
 /// gfx1250 (WMMA version 3) scales f8/f4 inputs with the dedicated
 /// `v_wmma_scale` (block 32) and `v_wmma_scale16` (block 16) instructions.
@@ -158,11 +158,14 @@ static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
   // Scaled WMMA is only available on gfx1250 (wmmaVersion 3)
   if (wmmaVersion < 3)
     return false;
-  if (!isScaledWmmaType(elemA) || !isScaledWmmaType(elemB))
+  // The f8f6f4 instruction also encodes f6E2M3FN and f6E3M2FN, but Triton's
+  // scaled-WMMA lowering rejects FP6, so those types stay off this path.
+  if (!WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemA) ||
+      !WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemB))
     return false;
 
   // WmmaScaleIntrinsic::get keys on the instruction family, not the element
-  // types, so the isScaledWmmaType filter above is what excludes f16/f6.
+  // types, so the supportsElemType filter above is what excludes f16/f6.
   auto supports = [&](bool isScale16) {
     return succeeded(WmmaScaleIntrinsic::get(
         wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
@@ -190,8 +193,7 @@ static bool isConcreteScaleType(Type scaleType) {
 bool mlir::rock::isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA,
                                             Type scaleA, Type elemB,
                                             Type scaleB) {
-  auto [isaFamily, _] = getArch(arch);
-  if (rock::getWmmaVersion(isaFamily) != 3)
+  if (rock::getWmmaVersion(arch) != 3)
     return false;
   if (!scaleA || !scaleB)
     return false;
@@ -240,8 +242,6 @@ MatrixAccelKind
 mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
                                Type scaleAType, Type scaleBType,
                                std::optional<int64_t> quantBlockSize) {
-  auto [isaFamily, _] = getArch(arch);
-
   // Get element types if these are shaped types
   Type elemA = getElementTypeOrSelf(inputTypeA);
   Type elemB = getElementTypeOrSelf(inputTypeB);
@@ -265,12 +265,12 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
            isa<Float8E4M3FNType>(getElementTypeOrSelf(scaleType));
   };
   bool e4m3Scale = isE4M3Scale(scaleAType) || isE4M3Scale(scaleBType);
-  int wmmaVersion = rock::getWmmaVersion(isaFamily);
+  int wmmaVersion = rock::getWmmaVersion(arch);
   if (e4m3Scale && wmmaVersion != 3)
     return MatrixAccelKind::None;
 
   // Check MFMA support (CDNA architectures)
-  int mfmaVersion = rock::getMfmaVersion(isaFamily);
+  int mfmaVersion = rock::getMfmaVersion(arch);
   if (mfmaVersion > 0 && !e4m3Scale) {
     // Scaled MFMA requires: CDNA4 (version 4) + F8/F6/F4 input types
     // This mirrors AccelerateAMDMatmul.cpp:
@@ -292,8 +292,10 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
     // Scaled WMMA requires gfx1250 (version 3) and f8E4M3FN / f8E5M2 /
     // f4E2M1FN, including mixed f8/f4. FP6 is a hardware format on the same
     // instruction, but Triton does not lower it.
-    bool canUseScaledWmma = hasScales && wmmaVersion >= 3 &&
-                            isScaledWmmaType(elemA) && isScaledWmmaType(elemB);
+    bool canUseScaledWmma =
+        hasScales && wmmaVersion >= 3 &&
+        WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemA) &&
+        WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemB);
 
     if (canUseScaledWmma && hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
                                                  elemOut, quantBlockSize)) {
@@ -371,7 +373,6 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
   Type elemA = getElementTypeOrSelf(inputTypeA);
   Type elemB = getElementTypeOrSelf(inputTypeB);
   Type elemOut = rock::getAccType(elemA, elemB);
-  auto [isaFamily, _] = getArch(arch);
 
   // Both selectFor()s walk their candidates widest-K first and then fall
   // through to "the only / smallest-K intrinsic", so an input K of zero skips
@@ -383,14 +384,14 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
     // Scaled WMMA always consumes K=128. The unscaled f8 table also has a
     // K=64 instruction, which cannot carry the scale operands.
     if (accelKind == MatrixAccelKind::ScaledWMMA) {
-      int wmmaVersion = rock::getWmmaVersion(isaFamily);
+      int wmmaVersion = rock::getWmmaVersion(arch);
       auto scaleInstr = WmmaScaleIntrinsic::get(
           wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
           /*isScale16=*/false, /*isTransposed=*/false);
       if (succeeded(scaleInstr))
         return static_cast<int64_t>(scaleInstr->kDim);
     }
-    auto instr = WmmaIntrinsic::selectFor(rock::getWmmaVersion(isaFamily),
+    auto instr = WmmaIntrinsic::selectFor(rock::getWmmaVersion(arch),
                                           kWmmaNonKDim, kWmmaNonKDim, narrowest,
                                           elemA, elemB, elemOut);
 
@@ -402,7 +403,7 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
 
   MLIRContext *ctx = elemA.getContext();
   auto instr = MfmaIntrinsic::selectFor(
-      UnknownLoc::get(ctx), rock::getMfmaVersion(isaFamily), instrNonKDim,
+      UnknownLoc::get(ctx), rock::getMfmaVersion(arch), instrNonKDim,
       instrNonKDim, narrowest, elemA, elemB,
       /*withScale=*/accelKind == MatrixAccelKind::ScaledMFMA,
       /*useTF32=*/false);
@@ -430,9 +431,7 @@ bool mlir::rock::archSupportsAccelFp8(StringRef arch) {
   //   - MFMA v4 (CDNA4 / gfx950) : FNUZ + OCP FP8 native.
   //   - WMMA v2 (RDNA4 / gfx12*) : OCP FP8 native.
   //   - WMMA v3 (gfx1250)        : OCP FP8 native.
-  auto [isaFamily, _] = getArch(arch);
-  return rock::getMfmaVersion(isaFamily) >= 3 ||
-         rock::getWmmaVersion(isaFamily) >= 2;
+  return rock::getMfmaVersion(arch) >= 3 || rock::getWmmaVersion(arch) >= 2;
 }
 
 bool mlir::rock::archSupportsScaledGemm(StringRef arch) {
