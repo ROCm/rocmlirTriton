@@ -233,7 +233,7 @@ bool supportsTDM(StringRef arch);
 /// turns the call into `llvm.amdgcn.tanh.f32` lives in Triton's
 /// `convert-builtin-func-to-llvm` pass
 /// (`third_party/amd/lib/TritonAMDGPUToLLVM/BuiltinFuncToLLVM.cpp`) and is
-/// gated on `ISAFamily::GFX1250` exactly, so this mirrors that gate rather
+/// gated on `ISAFamily::CDNA5` exactly, so this mirrors that gate rather
 /// than LLVM's `FeatureTanhInsts`.
 ///
 /// Implemented as an exhaustive switch over the ISA families rather than an
