@@ -16,17 +16,14 @@
 #include "mlir/IR/TypeUtilities.h"
 
 #include "llvm/ADT/StringSwitch.h"
-#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 
-// Include Triton AMD APIs for intrinsic selection
+// Triton AMD APIs: the ISA family and per-family feature gates, and the
+// MFMA / WMMA intrinsic tables.
 #include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "TritonAMDGPUTransforms/MfmaGroup.h"
 #include "TritonAMDGPUTransforms/WmmaGroup.h"
-
-// triton::AMD::TargetInfo
-#include "lib/TritonAMDGPUToLLVM/TargetInfo.h"
 
 #include <cassert>
 
@@ -52,13 +49,26 @@ std::tuple<StringRef, unsigned> mlir::rock::parseArchString(StringRef arch) {
   return ret;
 }
 
+/// Triton's view of `arch`, which may carry a target-triple prefix or
+/// `:feature` suffixes. Those are stripped first; a `-strict` modifier is kept,
+/// since that is what TargetFeatures keys gfx1250-strict on. The family may be
+/// Unknown, so callers that require a supported chip go through getArch().
+static TargetFeatures getTargetFeatures(StringRef arch) {
+  auto [chip, _] = parseArchString(arch);
+  return TargetFeatures(chip);
+}
+
+/// Same as above, for a chip that has to be supported.
+static TargetFeatures getKnownTargetFeatures(StringRef arch) {
+  TargetFeatures features = getTargetFeatures(arch);
+  if (features.getISAFamily() == ISAFamily::Unknown)
+    llvm_unreachable("Unknown chip");
+  return features;
+}
+
 std::tuple<ISAFamily, StringRef> mlir::rock::getArch(StringRef arch) {
   auto [chip, _] = parseArchString(arch);
-  ISAFamily isaFamily = TargetFeatures(chip).getISAFamily();
-  if (isaFamily == ISAFamily::Unknown) {
-    llvm_unreachable("Unknown chip");
-  }
-  return std::make_tuple(isaFamily, chip);
+  return std::make_tuple(getKnownTargetFeatures(arch).getISAFamily(), chip);
 }
 
 bool mlir::rock::isCDNA(StringRef arch) {
@@ -471,10 +481,15 @@ int64_t mlir::rock::getMaxNumChiplets(StringRef arch) {
   case ISAFamily::CDNA4:
   case ISAFamily::CDNA5:
     return 8;
-  default:
+  case ISAFamily::Unknown:
+  case ISAFamily::CDNA2:
+  case ISAFamily::RDNA3:
+  case ISAFamily::RDNA4m:
+  case ISAFamily::RDNA4:
+  case ISAFamily::GFX1310:
     return 1;
   }
-  return 1;
+  llvm_unreachable("unhandled ISAFamily in getMaxNumChiplets");
 }
 
 int64_t mlir::rock::inferNumChiplets(StringRef arch, int64_t numCUs) {
@@ -537,15 +552,11 @@ int64_t mlir::rock::getMinNumCU(StringRef arch) {
 }
 
 int64_t mlir::rock::getWaveSize(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.getWarpSize();
+  return getKnownTargetFeatures(arch).getWarpSize();
 }
 
 int64_t mlir::rock::getLDSSize(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.getSharedMemorySize();
+  return getKnownTargetFeatures(arch).getSharedMemorySize();
 }
 
 int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
@@ -681,9 +692,7 @@ int64_t mlir::rock::getVGPRsPerEU(StringRef arch) {
 }
 
 bool mlir::rock::supportsMultiCTALaunch(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.supportsMultiCTALaunch();
+  return getKnownTargetFeatures(arch).supportsMultiCTALaunch();
 }
 
 int64_t mlir::rock::getMaxNumCTAs(StringRef arch) {
@@ -747,9 +756,7 @@ bool mlir::rock::preferBf16x3ForF32Dot(StringRef arch) {
 }
 
 bool mlir::rock::supportsTDM(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.supportsTDM();
+  return getKnownTargetFeatures(arch).supportsTDM();
 }
 
 bool mlir::rock::tritonLowersTanhToNativeInst(StringRef arch) {

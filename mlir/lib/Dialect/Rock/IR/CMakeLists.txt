@@ -22,8 +22,7 @@ add_rocmlir_dialect_library(MLIRRockOps
   MLIRRockOpsIncGen
   )
 
-# Triton AMD headers needed for matrix-acceleration detection APIs and
-# for lib/TritonAMDGPUToLLVM/TargetInfo.h (AMD::TargetInfo).
+# Triton AMD headers for TargetFeatures and the MFMA / WMMA intrinsic tables.
 rocmlir_add_triton_includes(MLIRRockOps)
 
 target_link_libraries(MLIRRockOps

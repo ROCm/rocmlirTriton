@@ -202,7 +202,7 @@ bool supportsTDM(StringRef arch);
 /// turns the call into `llvm.amdgcn.tanh.f32` lives in Triton's
 /// `convert-builtin-func-to-llvm` pass
 /// (`third_party/amd/lib/TritonAMDGPUToLLVM/BuiltinFuncToLLVM.cpp`) and is
-/// gated on `ISAFamily::GFX1250` exactly, so this mirrors that gate rather
+/// gated on `ISAFamily::CDNA5` exactly, so this mirrors that gate rather
 /// than LLVM's `FeatureTanhInsts`. The two do not agree: LLVM gives gfx13 the
 /// feature as well, but Triton leaves the call there as a full OCML library
 /// call, which is the slower path this predicate exists to avoid choosing.
