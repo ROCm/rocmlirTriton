@@ -481,17 +481,17 @@ endforeach()
 # and must receive the equivalent flags as plain CMAKE_<LANG>_FLAGS/_LINKER_FLAGS.
 if(WIN32)
   if(ROCMLIR_WIN_SECURITY_COMPILE_FLAGS)
-    list(APPEND _amd_codegen_tool_args
+    list(APPEND _amd_codegen_build_args
       "-DCMAKE_C_FLAGS=${ROCMLIR_WIN_SECURITY_COMPILE_FLAGS}"
       "-DCMAKE_CXX_FLAGS=${ROCMLIR_WIN_SECURITY_COMPILE_FLAGS}")
   endif()
   if(ROCMLIR_WIN_SECURITY_LINK_FLAGS)
-    list(APPEND _amd_codegen_tool_args
+    list(APPEND _amd_codegen_build_args
       "-DCMAKE_EXE_LINKER_FLAGS=${ROCMLIR_WIN_SECURITY_LINK_FLAGS}"
       "-DCMAKE_SHARED_LINKER_FLAGS=${ROCMLIR_WIN_SECURITY_LINK_FLAGS}")
   endif()
   if(CMAKE_MSVC_RUNTIME_LIBRARY)
-    list(APPEND _amd_codegen_tool_args
+    list(APPEND _amd_codegen_build_args
       "-DCMAKE_MSVC_RUNTIME_LIBRARY=${CMAKE_MSVC_RUNTIME_LIBRARY}")
   endif()
 endif()
