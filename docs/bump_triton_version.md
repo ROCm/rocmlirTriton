@@ -628,12 +628,19 @@ the build directory, and it splits them into `__mlir_libs` (from
 
 Two things to keep in mind when reviewing the regenerated file:
 
-- The `LLVMX86*` backend libraries are **deliberately filtered out**. Host
-  codegen is only needed by the e2e / JIT-runner path, which `MLIR_ENABLE_ROCM_RUNNER`
-  builds pull in on their own; `librockCompiler.a` only ever targets AMDGPU. If a
-  regeneration puts `LLVMX86CodeGen` & co. back into the list, something started
-  linking the X86 backend into `TritonToHsacoTranslation` again -- fix that
-  instead of committing the entries.
+- The script filters the `LLVMX86*` backend libraries out of the generated
+  list, because whether they exist depends on the build configuration:
+  `LLVM_TARGETS_TO_BUILD` is `X86;AMDGPU` when `MLIR_ENABLE_ROCM_RUNNER` is ON
+  (the default) and just `AMDGPU` when it is OFF. Committing them would break
+  the AMDGPU-only build. They are still needed whenever they are built, though:
+  `lldELF` (`lld/ELF/Driver.cpp`) calls `llvm::InitializeAllTargets()` and
+  friends, which reference every target in `LLVM_TARGETS_TO_BUILD`, so
+  consumers fail to link with `undefined symbol: LLVMInitializeX86Target*`
+  without them. `mlir/tools/rocmlir-lib/CMakeLists.txt` therefore adds the
+  `LLVM<target>{CodeGen,AsmParser,Disassembler,Desc,Info,Utils}` libraries
+  back at configure time for every target in `LLVM_TARGETS_TO_BUILD`. Do not
+  remove that loop, and do not commit `LLVMX86*` entries into the generated
+  file.
 - The list is sorted with plain `sort`, so the ordering follows the ambient
   locale. Regenerate with the same locale the file was last generated under
   (`en_US.UTF-8`) or the diff will be pure reordering noise.
@@ -1000,7 +1007,7 @@ Use this checklist to track progress:
 - [ ] Reconcile downstream-only commits on the new external branch tips (drop upstreamed commits, keep required ones)
 - [ ] Keep architecture removals/renames/reclassification in sync with upstream (`AmdArchDb.cpp`, tests, perf scripts; see section 5.5), e.g. `GCN5_1`/`CDNA1` removal and `GFX1250 -> CDNA5`
 - [ ] Build project with `cmake.sh`
-- [ ] Regenerate `librockcompiler_deps.cmake` with `scripts/get_fat_library_deps.sh` (from the build directory; check that no `LLVMX86*` entries reappeared)
+- [ ] Regenerate `librockcompiler_deps.cmake` with `scripts/get_fat_library_deps.sh` (from the build directory; `LLVMX86*` entries are filtered out and re-added per `LLVM_TARGETS_TO_BUILD` in `mlir/tools/rocmlir-lib/CMakeLists.txt`)
 - [ ] Regenerate the LDS blacklist (`generateLDSBlacklist.py` from `build/bin`), rebuild, and commit the updated `.inc`
 - [ ] Run tests with `cd build && ninja check-mlir && ninja check-triton-lit-tests && ninja check-rocmlir`
 - [ ] Refresh IR-syntax expectations for upstream MLIR printer/parser changes, triaging by error text, and confirm each one against real tool output rather than assuming the expectation is stale (see section 12.2)
