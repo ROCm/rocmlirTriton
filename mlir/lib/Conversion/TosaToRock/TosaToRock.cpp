@@ -2943,8 +2943,15 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     return mul.getOutput();
   }
 
-  FailureOr<std::pair<int64_t, int64_t>> getNumHeadsGQA(Value value,
-                                                        bool isQ) const {
+  // Batch, heads and splitKV (1 if there is no split) of a GQA operand, read
+  // from the shape before it was collapsed into the group dimension
+  struct GQAShape {
+    int64_t batch;
+    int64_t numHeads;
+    int64_t splitKV;
+  };
+
+  FailureOr<GQAShape> getGQAShape(Value value, bool isQ) const {
     // this size is = batch*numHeads
     auto collapse = value.getDefiningOp<tensor::CollapseShapeOp>();
     if (!collapse)
@@ -2995,7 +3002,11 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
 
     int64_t batch = reshapeInputShape[0];
     int64_t numHeads = reshapeInputShape[1];
-    return std::make_pair(batch, numHeads);
+    // splitKV is dim 2 of the 5D Q and dim 3 of the 6D K/V (see above)
+    int64_t splitKV = 1;
+    if (reshapeInputShape.size() == maxSize)
+      splitKV = reshapeInputShape[isQ ? 2 : 3];
+    return GQAShape{batch, numHeads, splitKV};
   }
 
   LogicalResult checkBroadcastGQA(Value value, int64_t expectedRepeat) const {
@@ -3039,16 +3050,72 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     return success();
   }
 
+  // Check Q is broadcast 1 -> splitKV at dim 2 (batch x num_heads x splitKV x D
+  // x K). Q can be sliced out of a packed QKV tensor after the broadcast, so
+  // skip the slices. DetectFlashDecoding reads splitKV from this broadcast.
+  LogicalResult checkSplitKVBroadcastQ(Value queries, int64_t splitKV) const {
+    auto collapse = queries.getDefiningOp<tensor::CollapseShapeOp>();
+    if (!collapse)
+      return failure();
+    Value val = collapse.getSrc();
+    while (auto slice = val.getDefiningOp<tensor::ExtractSliceOp>())
+      val = slice.getSource();
+    auto mul = val.getDefiningOp<tosa::MulOp>();
+    if (!mul)
+      return failure();
+    FailureOr<Value> maybeNonOne =
+        mulBroadcast(val, /*skipCollapseExpand=*/false);
+    if (failed(maybeNonOne))
+      return failure();
+    ArrayRef<int64_t> before =
+        cast<ShapedType>(maybeNonOne->getType()).getShape();
+    ArrayRef<int64_t> after = cast<ShapedType>(mul.getType()).getShape();
+    if (before.size() != 5 || after.size() != 5)
+      return failure();
+    if (before[2] != 1 || after[2] != splitKV)
+      return failure();
+    return success();
+  }
+
   FailureOr<Value> sliceTensorGQA(PatternRewriter &rewriter, Value value,
                                   int64_t batch, int64_t numHeads,
-                                  int64_t repeat) const {
+                                  int64_t repeat, int64_t splitKV) const {
     Location loc = value.getLoc();
     ArrayRef<int64_t> shape = cast<ShapedType>(value.getType()).getShape();
     if (shape.size() != 3)
       return failure();
 
-    if (shape[0] != (batch * numHeads * repeat))
+    if (shape[0] != (batch * numHeads * repeat * splitKV))
       return failure();
+
+    if (splitKV > 1) {
+      // group x D x K -> batch x num_heads x repeat x splitKV x D x K
+      // group = batch * num_heads * repeat * splitKV
+      rock::BottomUpTMBuilder unmergeDims(rewriter, {"group", "dim0", "dim1"},
+                                          shape, loc);
+      unmergeDims.unmerge({"batch", "num_heads", "repeat", "splitKV"},
+                          {0, 1, 2, 3}, "group",
+                          {batch, numHeads, repeat, splitKV});
+      unmergeDims.passThrough({4, 5}, {1, 2});
+      rock::TransformMapAttr unmergeDimsAttr = unmergeDims.get();
+
+      // Drop repeat (read index 0 only) and merge back:
+      // batch x num_heads x splitKV x D x K
+      //   -> (batch * num_heads * splitKV) x D x K
+      // splitKV has to stay the last factor of the merge. That is what
+      // DetectFlashDecoding looks for, and it unmerges splitKV from the end of
+      // the group to take the split back out.
+      auto dropRepeat =
+          rock::BottomUpTMBuilder::above(unmergeDims, unmergeDimsAttr);
+      dropRepeat.dropDimAtIndex("repeat", 0);
+      dropRepeat.merge("group", 0, {"batch", "num_heads", "splitKV"});
+      dropRepeat.passThrough({"dim0", "dim1"}, {1, 2}, {"dim0", "dim1"});
+      rock::TransformMapAttr dropRepeatAttr = dropRepeat.get();
+
+      ArrayAttr transformsAttr =
+          rewriter.getArrayAttr({dropRepeatAttr, unmergeDimsAttr});
+      return rock::transform(rewriter, value, transformsAttr);
+    }
 
     // reshape group x D x K -> batch x num_heads x repeat x D x K
     rock::BottomUpTMBuilder unmergeDims(rewriter, {"group", "dim0", "dim1"},
@@ -3102,36 +3169,44 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
   Note that if we identify the GQA pattern, we slice the K and V tensors
   and pass numHeadsQ and numHeadsKV to rock.attention. Otherwise, K and V
   tensors are left untouched and numHeadsQ=1, numHeadsKV=1.
+
+  With flash decoding, splitKV is also folded into the group dimension, after
+  the heads (and the repeat):
+    Q:   group = batch * num_heads_q * splitKV
+    K/V: group = batch * num_heads_kv * repeat * splitKV
+  GQA maps Q group g to K/V group g / repeat, which assumes the repeat is the
+  last factor of the Q group. That is only true once DetectFlashDecoding has
+  taken splitKV back out. If it didn't, Q heads would read the wrong chunk of
+  K/V and the result would be wrong without any error. So only use GQA with
+  splitKV > 1 when DetectFlashDecoding will fire: Q is broadcast over
+  splitKV, splitKV is a power of 2, and the attention returns the LSE.
   */
   std::tuple<Value, Value, Value, IntegerAttr, IntegerAttr>
   getGQAValues(PatternRewriter &rewriter, Value queries, Value keys,
-               Value values) const {
+               Value values, bool hasLse) const {
     // default values in case GQA is not pattern matched
     IntegerAttr numHeadsQAttr = rewriter.getI32IntegerAttr(1);
     IntegerAttr numHeadsKVAttr = rewriter.getI32IntegerAttr(1);
     auto defaultValues =
         std::make_tuple(queries, keys, values, numHeadsQAttr, numHeadsKVAttr);
 
-    FailureOr<std::pair<int64_t, int64_t>> reshapeQResults =
-        getNumHeadsGQA(queries, true);
-    if (failed(reshapeQResults))
+    FailureOr<GQAShape> shapeQ = getGQAShape(queries, true);
+    if (failed(shapeQ))
       return defaultValues;
-    int64_t batchQ = reshapeQResults->first;
-    int64_t numHeadsQ = reshapeQResults->second;
+    int64_t batchQ = shapeQ->batch;
+    int64_t numHeadsQ = shapeQ->numHeads;
 
-    FailureOr<std::pair<int64_t, int64_t>> reshapeKResults =
-        getNumHeadsGQA(keys, false);
-    if (failed(reshapeKResults))
+    FailureOr<GQAShape> shapeK = getGQAShape(keys, false);
+    if (failed(shapeK))
       return defaultValues;
-    int64_t batchK = reshapeKResults->first;
-    int64_t numHeadsK = reshapeKResults->second;
+    int64_t batchK = shapeK->batch;
+    int64_t numHeadsK = shapeK->numHeads;
 
-    FailureOr<std::pair<int64_t, int64_t>> reshapeVResults =
-        getNumHeadsGQA(values, false);
-    if (failed(reshapeVResults))
+    FailureOr<GQAShape> shapeV = getGQAShape(values, false);
+    if (failed(shapeV))
       return defaultValues;
-    int64_t batchV = reshapeVResults->first;
-    int64_t numHeadsV = reshapeVResults->second;
+    int64_t batchV = shapeV->batch;
+    int64_t numHeadsV = shapeV->numHeads;
 
     // batch must be equal for all tensors
     if (batchQ != batchK || batchQ != batchV)
@@ -3152,11 +3227,24 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     if (failed(kCorrect) || failed(vCorrect))
       return defaultValues;
 
+    // Q, K and V have to be split the same way
+    int64_t splitKV = shapeQ->splitKV;
+    if (shapeK->splitKV != splitKV || shapeV->splitKV != splitKV)
+      return defaultValues;
+    // GQA + splitKV only if DetectFlashDecoding will fire (see above)
+    if (splitKV > 1 && (!hasLse || !llvm::isPowerOf2_64(splitKV) ||
+                        failed(checkSplitKVBroadcastQ(queries, splitKV)))) {
+      LLVM_DEBUG(llvm::dbgs() << "splitKV=" << splitKV
+                              << " but DetectFlashDecoding won't fire, "
+                                 "skipping GQA\n");
+      return defaultValues;
+    }
+
     // update keys and values (slicing the repeats)
-    auto maybeKeys =
-        sliceTensorGQA(rewriter, keys, batchK, numHeadsK, expectedRepeat);
-    auto maybeValues =
-        sliceTensorGQA(rewriter, values, batchV, numHeadsV, expectedRepeat);
+    auto maybeKeys = sliceTensorGQA(rewriter, keys, batchK, numHeadsK,
+                                    expectedRepeat, splitKV);
+    auto maybeValues = sliceTensorGQA(rewriter, values, batchV, numHeadsV,
+                                      expectedRepeat, splitKV);
     if (failed(maybeKeys) || failed(maybeValues))
       return defaultValues;
 
@@ -3166,7 +3254,8 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     numHeadsQAttr = rewriter.getI32IntegerAttr(numHeadsQ);
     numHeadsKVAttr = rewriter.getI32IntegerAttr(numHeadsK);
     LLVM_DEBUG(llvm::dbgs() << "Found GQA pattern, numHeadsQ=" << numHeadsQ
-                            << " numHeadsKV=" << numHeadsK << "\n");
+                            << " numHeadsKV=" << numHeadsK
+                            << " splitKV=" << splitKV << "\n");
     return std::make_tuple(queries, keys, values, numHeadsQAttr,
                            numHeadsKVAttr);
   }
@@ -3479,8 +3568,9 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
 
     IntegerAttr numHeadsQ, numHeadsKV;
     Value queries, keys, values;
-    std::tie(queries, keys, values, numHeadsQ, numHeadsKV) = getGQAValues(
-        rewriter, firstMatMulOp.getA(), firstMatMulOp.getB(), op.getB());
+    std::tie(queries, keys, values, numHeadsQ, numHeadsKV) =
+        getGQAValues(rewriter, firstMatMulOp.getA(), firstMatMulOp.getB(),
+                     op.getB(), /*hasLse=*/static_cast<bool>(lse));
 
     IntegerAttr lookBackAttr;
     if (matched.lookBack)
