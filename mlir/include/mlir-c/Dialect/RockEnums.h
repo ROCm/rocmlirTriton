@@ -22,6 +22,18 @@ enum RocmlirTuningParamSetKind {
 };
 typedef enum RocmlirTuningParamSetKind RocmlirTuningParamSetKind;
 
+// Whether the tuning space offers warp-specialized candidates (see
+// RocmlirTuningSpaceOptions).
+enum RocmlirWarpSpecializeMode {
+  // Leave the space as generated.
+  RocmlirWarpSpecializeOff = 0,
+  // Keep every candidate and add a warp-specialized copy of each eligible one.
+  RocmlirWarpSpecializeTune = 1,
+  // Replace each eligible candidate by its warp-specialized copy.
+  RocmlirWarpSpecializeForce = 2
+};
+typedef enum RocmlirWarpSpecializeMode RocmlirWarpSpecializeMode;
+
 // TODO (ravil): document
 enum RocmlirSplitKSelectionLikelihood { never = 0, maybe = 1, always = 2 };
 typedef enum RocmlirSplitKSelectionLikelihood RocmlirSplitKSelectionLikelihood;
