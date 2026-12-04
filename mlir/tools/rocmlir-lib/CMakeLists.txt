@@ -25,6 +25,20 @@ if(BUILD_FAT_LIBROCKCOMPILER)
          "Install rocmlirTriton public headers as part of the fat-library package" ON)
 
   include(librockcompiler_deps.cmake)
+
+  # lldELF (Driver.cpp) calls llvm::InitializeAllTargets / TargetInfos /
+  # TargetMCs / AsmPrinters / AsmParsers, which expand over every target in
+  # LLVM_TARGETS_TO_BUILD (e.g. X86;AMDGPU). Ensure every enabled target's
+  # libraries are bundled whenever built.
+  foreach(_target IN LISTS LLVM_TARGETS_TO_BUILD)
+    foreach(_comp CodeGen AsmParser Disassembler Desc Info Utils)
+      if(TARGET LLVM${_target}${_comp})
+        list(APPEND __mlir_libs LLVM${_target}${_comp})
+      endif()
+    endforeach()
+  endforeach()
+  list(REMOVE_DUPLICATES __mlir_libs)
+
   set(__rocmlir_targets ${__rocmlir_libs})
   # Capture the LLVM/MLIR member target names before the Linux branch below
   # rewrites __mlir_libs into archive file paths. The fat-library archive step

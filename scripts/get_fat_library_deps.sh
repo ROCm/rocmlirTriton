@@ -4,7 +4,10 @@ deps=$(ninja -t deps bin/mlir-mixr-fullc-test | grep lib/lib)
 for dep in $deps; do
   dep=${dep%.a}
   case $dep in
-    # Skip LLVMX86 backend libs, these are only necessary for e2e tests
+    # Skip LLVMX86 backend libs: they only exist when LLVM_TARGETS_TO_BUILD
+    # includes X86 (MLIR_ENABLE_ROCM_RUNNER=ON). lldELF still needs them then,
+    # so mlir/tools/rocmlir-lib/CMakeLists.txt re-adds every enabled target's
+    # libs at configure time.
     external/llvm-project/llvm/lib/libLLVMX86*)
       ;;
     external/llvm-project/llvm/lib/lib*)
