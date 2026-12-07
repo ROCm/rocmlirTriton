@@ -13,6 +13,7 @@
 #include "mlir/CAPI/Wrap.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 #include "mlir/Dialect/Rock/IR/Rock.h"
 #include "mlir/Dialect/Rock/Tuning/ConvContext.h"
 #include "mlir/Dialect/Rock/Tuning/RockTuning.h"
@@ -46,6 +47,46 @@ mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind) {
   auto mod = unwrap(module);
   newParams = rock::createTunableParamSpace(mod, ourKind);
   return wrap(newParams);
+}
+
+MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithOptions(
+    MlirModule module, RocmlirTuningParamSetKind kind,
+    const RocmlirTuningSpaceOptions *options) {
+  if (!options)
+    return wrap(static_cast<rock::TuningParamSet *>(nullptr));
+  int64_t request = options->numCTAsRequest;
+  if (request < 0 || (request != 0 && (request & (request - 1)) != 0)) {
+    llvm::errs() << "numCTAsRequest must be 0 or a power of two, got "
+                 << request << "\n";
+    return wrap(static_cast<rock::TuningParamSet *>(nullptr));
+  }
+  if (options->warpSpecialize != RocmlirWarpSpecializeOff &&
+      options->warpSpecialize != RocmlirWarpSpecializeTune &&
+      options->warpSpecialize != RocmlirWarpSpecializeForce) {
+    llvm::errs() << "unknown warpSpecialize mode " << options->warpSpecialize
+                 << "\n";
+    return wrap(static_cast<rock::TuningParamSet *>(nullptr));
+  }
+  // The requests are accepted but do not reshape the space in this tree.
+  return mlirRockTuningSpaceCreate(module, kind);
+}
+
+MLIR_CAPI_EXPORTED int64_t mlirRockGetMaxNumCTAs(MlirStringRef arch) {
+  return rock::getMaxNumCTAs(unwrap(arch));
+}
+
+MLIR_CAPI_EXPORTED bool mlirRockSetLDSCarveout(MlirModule module,
+                                               int32_t carveout) {
+  if (carveout == -1)
+    return true;
+  unwrap(module).emitError("LDS carveout is not supported, got ") << carveout;
+  return false;
+}
+
+MLIR_CAPI_EXPORTED bool mlirRockGetLDSCarveout(MlirModule module,
+                                               int32_t *carveout) {
+  *carveout = -1;
+  return true;
 }
 
 MLIR_CAPI_EXPORTED
@@ -134,6 +175,12 @@ MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
     return (size_t)(-1);
   strncpy(buf, perfStr.c_str(), bufLen);
   return perfStr.size();
+}
+
+MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
+    MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
+    size_t bufLen) {
+  return mlirRockTuningGetKey(module, buf, bufLen);
 }
 
 MLIR_CAPI_EXPORTED
