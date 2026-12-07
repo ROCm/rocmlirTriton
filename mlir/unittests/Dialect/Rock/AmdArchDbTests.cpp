@@ -378,9 +378,9 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   // A non-scale type such as f32 only means "scales are present".
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f32, e.f32),
             MatrixAccelKind::ScaledWMMA);
-  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0,
-                               e.f8e8m0),
-            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(
+      getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0, e.f8e8m0),
+      MatrixAccelKind::ScaledWMMA);
   // f8 x f8 with f8E4M3FN scales is not a legal scale/scale16 pair.
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
                                e.f8e4m3fn),
@@ -402,9 +402,9 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f4e2m1fn, e.f8e8m0,
                                e.f8e4m3fn),
             MatrixAccelKind::ScaledWMMA);
-  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f8e5m2, e.f8e4m3fn,
-                               e.f8e8m0),
-            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(
+      getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f8e5m2, e.f8e4m3fn, e.f8e8m0),
+      MatrixAccelKind::ScaledWMMA);
   // fp4 x fp4 does not accept a mixed E8M0/E4M3 scale pair.
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f4e2m1fn, e.f8e8m0,
                                e.f8e4m3fn),
@@ -508,9 +508,8 @@ TEST(AmdArchDbTest, AccelInstrMinKDimScaledWmma) {
   // v_wmma_scale and v_wmma_scale16 are both K=128. The unscaled f8 table
   // also has K=64, which cannot carry scale operands.
   auto scaledK = [](Type a, Type b, Type scaleA, Type scaleB) {
-    FailureOr<int64_t> kDim =
-        getAccelInstrMinKDim("gfx1250", a, b, /*instrNonKDim=*/16, scaleA,
-                             scaleB);
+    FailureOr<int64_t> kDim = getAccelInstrMinKDim(
+        "gfx1250", a, b, /*instrNonKDim=*/16, scaleA, scaleB);
     EXPECT_TRUE(succeeded(kDim));
     return succeeded(kDim) ? *kDim : 0;
   };

@@ -152,9 +152,9 @@ static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
   // types, so the isScaledWmmaType filter above is what excludes f16/f6.
   // Either block size is enough to say the arch can accelerate the pair.
   for (bool isScale16 : {false, true}) {
-    auto result = WmmaScaleIntrinsic::get(
-        wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
-        isScale16, /*isTransposed=*/false);
+    auto result = WmmaScaleIntrinsic::get(wmmaVersion, kWmmaNonKDim,
+                                          kWmmaNonKDim, elemA, elemB, elemOut,
+                                          isScale16, /*isTransposed=*/false);
     if (succeeded(result))
       return true;
   }
@@ -283,8 +283,8 @@ MatrixAccelKind mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA,
       // Dummy scale types (the arch probe passes f32 or f8E5M2) only mean
       // "scales are present". A real E8M0/E4M3 pair has to be one of the
       // combinations the scale and scale16 instructions accept.
-      bool concreteScales = isConcreteScaleType(scaleAType) &&
-                            isConcreteScaleType(scaleBType);
+      bool concreteScales =
+          isConcreteScaleType(scaleAType) && isConcreteScaleType(scaleBType);
       if (!concreteScales ||
           isLegalScaledWmmaTypeCombo(elemA, scaleAType, elemB, scaleBType))
         return MatrixAccelKind::ScaledWMMA;

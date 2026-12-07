@@ -152,8 +152,7 @@ GemmRewritePattern::matchAndRewrite(GemmOp op, GemmOpAdaptor adaptor,
   bool mixed8BitFloat = isa<FloatType>(elemTypeA) &&
                         isa<FloatType>(elemTypeB) && elemAWidth == 8 &&
                         elemBWidth == 8;
-  bool preserveScaledMix = scaleA && scaleB &&
-                           isScaledSmallFloat(elemTypeA) &&
+  bool preserveScaledMix = scaleA && scaleB && isScaledSmallFloat(elemTypeA) &&
                            isScaledSmallFloat(elemTypeB);
   if (elemTypeA != elemTypeB && !mixed8BitFloat && !preserveScaledMix) {
     if (elemTypeA.getIntOrFloatBitWidth() > elemTypeB.getIntOrFloatBitWidth()) {

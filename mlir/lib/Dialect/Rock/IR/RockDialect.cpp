@@ -135,8 +135,8 @@ static LogicalResult verifyScales(OpType op, Value matrix, Value scale,
 // instruction; FP6 stays out because Triton cannot lower it. E8M0/E8M0 pairs
 // are not checked here.
 static LogicalResult verifyE4M3ScaledWmmaCombo(Operation *op, Type elemA,
-                                              Type scaleA, Type elemB,
-                                              Type scaleB) {
+                                               Type scaleA, Type elemB,
+                                               Type scaleB) {
   auto isE4M3Scale = [](Type scale) {
     return scale && isa<Float8E4M3FNType>(scale);
   };
@@ -1530,12 +1530,11 @@ LogicalResult GridwiseGemmOp::verify() {
   if ((isE4M3Scale(scaleA) || isE4M3Scale(scaleB)) &&
       getQuantBlockSize().value_or(0) != 16)
     return emitOpError("f8E4M3FN scales require quantBlockSize 16");
-  if (hasScaleA &&
-      failed(verifyE4M3ScaledWmmaCombo(
-          getOperation(), getA().getType().getElementType(),
-          cast<ShapedType>(scaleA.getType()).getElementType(),
-          getB().getType().getElementType(),
-          cast<ShapedType>(scaleB.getType()).getElementType())))
+  if (hasScaleA && failed(verifyE4M3ScaledWmmaCombo(
+                       getOperation(), getA().getType().getElementType(),
+                       cast<ShapedType>(scaleA.getType()).getElementType(),
+                       getB().getType().getElementType(),
+                       cast<ShapedType>(scaleB.getType()).getElementType())))
     return failure();
   return verifyGridwiseGemm(*this);
 }
