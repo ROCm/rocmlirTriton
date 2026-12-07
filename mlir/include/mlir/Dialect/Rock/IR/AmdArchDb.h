@@ -13,6 +13,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
 
+#include <optional>
 #include <tuple>
 
 namespace mlir {
@@ -61,14 +62,18 @@ bool isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA, Type scaleA,
 ///                   (non-null), indicates this is a scaled GEMM operation.
 /// \param scaleBType Optional scale tensor type for input B. If provided
 ///                   (non-null), indicates this is a scaled GEMM operation.
+/// \param quantBlockSize Optional scale block size. If provided, scaled WMMA
+///                   needs the instruction for that block size (16 or 32);
+///                   otherwise either block size is enough.
 /// \return The kind of matrix acceleration available, or None if not supported
 ///
 /// Scaled GEMM behavior (when scaleAType or scaleBType is provided):
 /// - If input types don't match requirements, falls back to regular
 ///   (non-scaled) MFMA/WMMA if available for the given types
-MatrixAccelKind getMatrixAccelKind(StringRef arch, Type inputTypeA,
-                                   Type inputTypeB, Type scaleAType = Type(),
-                                   Type scaleBType = Type());
+MatrixAccelKind
+getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
+                   Type scaleAType = Type(), Type scaleBType = Type(),
+                   std::optional<int64_t> quantBlockSize = std::nullopt);
 
 /// Get the matrix acceleration kind for a GEMM operation.
 /// Note: This does not check for scale types - use the full getMatrixAccelKind()

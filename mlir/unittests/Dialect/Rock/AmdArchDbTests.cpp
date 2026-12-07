@@ -428,6 +428,18 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   EXPECT_NE(getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f32, e.f32),
             MatrixAccelKind::ScaledWMMA);
 
+  // With a block size, the instruction for that block size has to exist.
+  // gfx1250 has both v_wmma_scale16 (block 16) and v_wmma_scale (block 32).
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0,
+                               e.f8e8m0, /*quantBlockSize=*/16),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0,
+                               e.f8e8m0, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_NE(getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0,
+                               e.f8e8m0, /*quantBlockSize=*/16),
+            MatrixAccelKind::ScaledWMMA);
+
   // Without scales, F8 on gfx1250 falls back to regular WMMA
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn),
             MatrixAccelKind::WMMA);

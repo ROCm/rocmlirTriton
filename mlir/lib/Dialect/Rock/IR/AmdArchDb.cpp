@@ -140,8 +140,11 @@ static bool isScaledWmmaType(Type type) {
 /// Those live in Triton's WmmaScaleIntrinsic table, not in the unscaled
 /// WmmaIntrinsic table (which has no f4 entries). The 16x16x128 f8f6f4
 /// intrinsic covers every pair this function accepts, including mixed f8/f4.
+/// With a `quantBlockSize`, only the instruction for that block size counts;
+/// without one, either block size is enough.
 static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
-                                 Type elemOut) {
+                                 Type elemOut,
+                                 std::optional<int64_t> quantBlockSize) {
   // Scaled WMMA is only available on gfx1250 (wmmaVersion 3)
   if (wmmaVersion < 3)
     return false;
@@ -150,15 +153,14 @@ static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
 
   // WmmaScaleIntrinsic::get keys on the instruction family, not the element
   // types, so the isScaledWmmaType filter above is what excludes f16/f6.
-  // Either block size is enough to say the arch can accelerate the pair.
-  for (bool isScale16 : {false, true}) {
-    auto result = WmmaScaleIntrinsic::get(wmmaVersion, kWmmaNonKDim,
-                                          kWmmaNonKDim, elemA, elemB, elemOut,
-                                          isScale16, /*isTransposed=*/false);
-    if (succeeded(result))
-      return true;
-  }
-  return false;
+  auto supports = [&](bool isScale16) {
+    return succeeded(WmmaScaleIntrinsic::get(
+        wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
+        isScale16, /*isTransposed=*/false));
+  };
+  if (quantBlockSize)
+    return supports(/*isScale16=*/*quantBlockSize == 16);
+  return supports(/*isScale16=*/false) || supports(/*isScale16=*/true);
 }
 
 static bool isE8M0ScaleType(Type scaleType) {
@@ -224,9 +226,10 @@ static bool hasWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
   return succeeded(result);
 }
 
-MatrixAccelKind mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA,
-                                               Type inputTypeB, Type scaleAType,
-                                               Type scaleBType) {
+MatrixAccelKind
+mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
+                               Type scaleAType, Type scaleBType,
+                               std::optional<int64_t> quantBlockSize) {
   auto [isaFamily, _] = getArch(arch);
 
   // Get element types if these are shaped types
@@ -282,8 +285,8 @@ MatrixAccelKind mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA,
     bool canUseScaledWmma = hasScales && wmmaVersion >= 3 &&
                             isScaledWmmaType(elemA) && isScaledWmmaType(elemB);
 
-    if (canUseScaledWmma &&
-        hasScaledWmmaSupport(wmmaVersion, elemA, elemB, elemOut)) {
+    if (canUseScaledWmma && hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
+                                                 elemOut, quantBlockSize)) {
       // Dummy scale types (the arch probe passes f32 or f8E5M2) only mean
       // "scales are present". A real E8M0/E4M3 pair has to be one of the
       // combinations the scale and scale16 instructions accept.
@@ -309,7 +312,11 @@ mlir::rock::getMatrixAccelKind(StringRef arch,
   Type bType = gemmOp.getBType();
   Type scaleAType = gemmOp.getScaleAType();
   Type scaleBType = gemmOp.getScaleBType();
-  return getMatrixAccelKind(arch, aType, bType, scaleAType, scaleBType);
+  std::optional<int64_t> quantBlockSize;
+  if (auto gemm = dyn_cast<GemmOp>(gemmOp.getOperation()))
+    quantBlockSize = gemm.getQuantBlockSize();
+  return getMatrixAccelKind(arch, aType, bType, scaleAType, scaleBType,
+                            quantBlockSize);
 }
 
 bool mlir::rock::hasAccel(StringRef arch,
