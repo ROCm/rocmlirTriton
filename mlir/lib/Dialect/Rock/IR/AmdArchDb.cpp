@@ -175,8 +175,12 @@ static bool isConcreteScaleType(Type scaleType) {
          (isE8M0ScaleType(scaleType) || isE4M3ScaleType(scaleType));
 }
 
-bool mlir::rock::isLegalScaledWmmaTypeCombo(Type elemA, Type scaleA, Type elemB,
+bool mlir::rock::isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA,
+                                            Type scaleA, Type elemB,
                                             Type scaleB) {
+  auto [isaFamily, _] = getArch(arch);
+  if (rock::getWmmaVersion(isaFamily) != 3)
+    return false;
   if (!scaleA || !scaleB)
     return false;
   elemA = getElementTypeOrSelf(elemA);
@@ -285,8 +289,8 @@ MatrixAccelKind mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA,
       // combinations the scale and scale16 instructions accept.
       bool concreteScales =
           isConcreteScaleType(scaleAType) && isConcreteScaleType(scaleBType);
-      if (!concreteScales ||
-          isLegalScaledWmmaTypeCombo(elemA, scaleAType, elemB, scaleBType))
+      if (!concreteScales || isLegalScaledWmmaTypeCombo(arch, elemA, scaleAType,
+                                                        elemB, scaleBType))
         return MatrixAccelKind::ScaledWMMA;
     }
     // Fallback to regular WMMA. An E4M3 scale has no unscaled lowering.

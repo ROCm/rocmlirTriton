@@ -409,6 +409,13 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f4e2m1fn, e.f8e8m0,
                                e.f8e4m3fn),
             MatrixAccelKind::None);
+  // The legal type/scale pairs are per arch; only gfx1250 has scaled WMMA.
+  EXPECT_TRUE(isLegalScaledWmmaTypeCombo("gfx1250", e.f4e2m1fn, e.f8e4m3fn,
+                                         e.f4e2m1fn, e.f8e4m3fn));
+  EXPECT_FALSE(isLegalScaledWmmaTypeCombo("gfx950", e.f4e2m1fn, e.f8e4m3fn,
+                                          e.f4e2m1fn, e.f8e4m3fn));
+  EXPECT_FALSE(isLegalScaledWmmaTypeCombo("gfx1200", e.f4e2m1fn, e.f8e4m3fn,
+                                          e.f4e2m1fn, e.f8e4m3fn));
   // FP6 is a format bit on the same instruction, but Triton does not lower it.
   EXPECT_NE(getMatrixAccelKind("gfx1250", e.f6e3m2fn, e.f6e3m2fn, e.f32, e.f32),
             MatrixAccelKind::ScaledWMMA);

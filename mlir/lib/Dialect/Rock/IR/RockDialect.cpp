@@ -142,7 +142,11 @@ static LogicalResult verifyE4M3ScaledWmmaCombo(Operation *op, Type elemA,
   };
   if (!isE4M3Scale(scaleA) && !isE4M3Scale(scaleB))
     return success();
-  if (isLegalScaledWmmaTypeCombo(elemA, scaleA, elemB, scaleB))
+  FailureOr<StringAttr> arch = rock::getArch(op);
+  if (failed(arch))
+    return success();
+  if (isLegalScaledWmmaTypeCombo(arch->getValue(), elemA, scaleA, elemB,
+                                 scaleB))
     return success();
   return op->emitOpError(
       "f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides, or "

@@ -34,9 +34,10 @@ enum class MatrixAccelKind {
   ScaledWMMA  /// AMD gfx1250 Scaled Wave Matrix Multiply-Accumulate (F8/F4 with scales)
 };
 
-/// Whether this operand and scale combination is legal for gfx1250 scaled
-/// WMMA (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and block-16
-/// forms of the 16x16x128 f8f6f4 instruction).
+/// Whether this operand and scale combination is legal for scaled WMMA on
+/// `arch`. Only gfx1250 (WMMA version 3) has scaled WMMA today, and the set
+/// below is its set (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and
+/// block-16 forms of the 16x16x128 f8f6f4 instruction).
 ///
 /// Both block sizes accept the same type pairs. `scaleA` / `scaleB` element
 /// types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the E8M0 bitcast):
@@ -47,8 +48,8 @@ enum class MatrixAccelKind {
 ///
 /// The instruction can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does
 /// not lower those encodings, so they are rejected here.
-bool isLegalScaledWmmaTypeCombo(Type elemA, Type scaleA, Type elemB,
-                                Type scaleB);
+bool isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA, Type scaleA,
+                                Type elemB, Type scaleB);
 
 /// Check if hardware matrix acceleration (MFMA or WMMA) is available
 /// for the given architecture and data types.
