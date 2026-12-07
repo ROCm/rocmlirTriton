@@ -51,7 +51,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
       target_link_libraries(${LIBRARY_NAME}
           INTERFACE
               $<BUILD_INTERFACE:${__library}>
-              $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/llvm/${__library}.lib>)
+              $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/llvm/${__library}.lib>)
     endforeach()
 
     foreach(__library ${__rocmlir_libs})
@@ -59,13 +59,13 @@ if(BUILD_FAT_LIBROCKCOMPILER)
       target_link_libraries(${LIBRARY_NAME}
           INTERFACE
               $<BUILD_INTERFACE:${__library}>
-              $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${__library}.lib>)
+              $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/${__library}.lib>)
     endforeach()
 
     target_link_libraries(${LIBRARY_NAME}
         INTERFACE
             $<BUILD_INTERFACE:dlfcn>
-            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/dlfcn.lib>)
+            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/dlfcn.lib>)
 
     # TRITON_LIBS only contains OBJECT libs, which are already embedded into rocMLIR libs
     # Link only static libraries produced by Triton (may be needed in future)
@@ -84,22 +84,22 @@ if(BUILD_FAT_LIBROCKCOMPILER)
         target_link_libraries(${LIBRARY_NAME}
             INTERFACE
                 $<BUILD_INTERFACE:${__library}>
-                $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/llvm/${__library}.lib>)
+                $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/llvm/${__library}.lib>)
       endif()
       unset(__target_type)
     endforeach()
 
     rocm_install(FILES ${__mlir_libraries}
-            DESTINATION lib/llvm)
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/llvm)
 
     rocm_install(FILES ${__rocmlir_libraries}
-            DESTINATION lib)
+            DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
     rocm_install(FILES $<TARGET_FILE:dlfcn>
-            DESTINATION lib)
+            DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
     rocm_install(FILES ${__triton_libraries}
-            DESTINATION lib/llvm)
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/llvm)
 
     # triton_amd_codegen is a DLL on Windows, so it belongs in the bin directory.
     rocm_install(FILES ${ROCMLIR_TRITON_AMD_CODEGEN_LIBRARY}
@@ -144,11 +144,11 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     target_link_libraries(${LIBRARY_NAME}
         INTERFACE
             $<BUILD_INTERFACE:${full_output_path}>
-            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/${__library_name}${CMAKE_STATIC_LIBRARY_SUFFIX}>)
+            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/${__library_name}${CMAKE_STATIC_LIBRARY_SUFFIX}>)
 
     rocm_install(FILES ${full_output_path}
-            DESTINATION lib)
-    rocm_install(FILES ${ROCMLIR_TRITON_AMD_CODEGEN_LIBRARY}
+            DESTINATION ${CMAKE_INSTALL_LIBDIR})
+	rocm_install(FILES ${ROCMLIR_TRITON_AMD_CODEGEN_LIBRARY}
             DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
     # Backward compatibility to provide `librockCompiler` build target.
@@ -208,9 +208,9 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     # header files in a subdirectory.
     install(TARGETS ${lib_name}
       EXPORT ${package_name}-targets
-      ARCHIVE DESTINATION lib
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
       COMPONENT devel
-      INCLUDES DESTINATION include/${package_name} ${ARG_EXTRA_INCLUDES}
+      INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${package_name} ${ARG_EXTRA_INCLUDES}
     )
 
     # Generate package config and version file
@@ -228,7 +228,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     rocm_install(DIRECTORY
       ${PROJECT_SOURCE_DIR}/mlir/include/mlir
       ${PROJECT_SOURCE_DIR}/mlir/include/mlir-c
-      DESTINATION include/${PACKAGE_NAME}
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PACKAGE_NAME}
       FILES_MATCHING
       PATTERN "*.def"
       PATTERN "*.h"
@@ -238,7 +238,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     )
 
     rocm_install(DIRECTORY ${MLIR_INCLUDE_DIRS}
-      DESTINATION include/${PACKAGE_NAME}/external
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PACKAGE_NAME}/external
       FILES_MATCHING
       PATTERN "*.def"
       PATTERN "*.h"
@@ -250,7 +250,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     )
 
     rocm_install(DIRECTORY ${PROJECT_BINARY_DIR}/mlir/include
-      DESTINATION include/${PACKAGE_NAME}/build
+      DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${PACKAGE_NAME}/build
       FILES_MATCHING
       PATTERN "*.def"
       PATTERN "*.h"
@@ -261,7 +261,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
       PATTERN "config.h" EXCLUDE
     )
 
-    set(extra_include_dir include/${PACKAGE_NAME}/external/include)
+    set(extra_include_dir ${CMAKE_INSTALL_INCLUDEDIR}/${PACKAGE_NAME}/external/include)
   endif()
 
   # Tell package consumers where triton_amd_codegen is installed. The value is
