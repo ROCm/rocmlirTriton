@@ -31,7 +31,7 @@
 // RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefixes=CHECK,MIXED16
 
-// CHECK: .amdgcn_target "amdgcn-amd-amdhsa-unknown-gfx1250"
+// CHECK: .amdgcn_target "amdgpu12.50-amd-amdhsa-unknown-gfx1250"
 // CHECK-NOT: v_wmma
 
 // fp8 x fp8 with E8M0 scales: no format modifiers, one 32-bit register per scale.
