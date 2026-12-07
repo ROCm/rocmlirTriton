@@ -140,7 +140,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
 
     rocm_install(FILES ${full_output_path}
             DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    rocm_install(FILES ${ROCMLIR_TRITON_AMD_CODEGEN_LIBRARY}
+	rocm_install(FILES ${ROCMLIR_TRITON_AMD_CODEGEN_LIBRARY}
             DESTINATION ${CMAKE_INSTALL_LIBDIR})
 
     # Backward compatibility to provide `librockCompiler` build target.
