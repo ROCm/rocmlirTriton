@@ -65,7 +65,7 @@ if(BUILD_FAT_LIBROCKCOMPILER)
     target_link_libraries(${LIBRARY_NAME}
         INTERFACE
             $<BUILD_INTERFACE:dlfcn>
-            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR>/dlfcn.lib>)
+            $<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/dlfcn.lib>)
 
     # TRITON_LIBS only contains OBJECT libs, which are already embedded into rocMLIR libs
     # Link only static libraries produced by Triton (may be needed in future)
