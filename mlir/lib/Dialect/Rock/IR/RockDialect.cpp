@@ -1431,9 +1431,8 @@ LogicalResult GemmOp::verify() {
   if (hasScaleA &&
       failed(verifyE4M3ScaledWmmaCombo(
           getOperation(), typeA.getElementType(),
-          cast<ShapedType>(getScaleA().getType()).getElementType(),
-          typeB.getElementType(),
-          cast<ShapedType>(getScaleB().getType()).getElementType())))
+          getElementTypeOrSelf(getScaleA().getType()), typeB.getElementType(),
+          getElementTypeOrSelf(getScaleB().getType()))))
     return failure();
 
   if (getParams().has_value() && getQuantBlockSize().has_value()) {
@@ -1536,9 +1535,9 @@ LogicalResult GridwiseGemmOp::verify() {
     return emitOpError("f8E4M3FN scales require quantBlockSize 16");
   if (hasScaleA && failed(verifyE4M3ScaledWmmaCombo(
                        getOperation(), getA().getType().getElementType(),
-                       cast<ShapedType>(scaleA.getType()).getElementType(),
+                       getElementTypeOrSelf(scaleA.getType()),
                        getB().getType().getElementType(),
-                       cast<ShapedType>(scaleB.getType()).getElementType())))
+                       getElementTypeOrSelf(scaleB.getType()))))
     return failure();
   return verifyGridwiseGemm(*this);
 }
@@ -1726,9 +1725,8 @@ LogicalResult BlockwiseGemmOp::verify() {
         cast<ShapedType>(getMatrixB().getType()).getElementType());
     if (failed(verifyE4M3ScaledWmmaCombo(
             getOperation(), elemA,
-            cast<ShapedType>(getMatrixScaleA().getType()).getElementType(),
-            elemB,
-            cast<ShapedType>(getMatrixScaleB().getType()).getElementType())))
+            getElementTypeOrSelf(getMatrixScaleA().getType()), elemB,
+            getElementTypeOrSelf(getMatrixScaleB().getType()))))
       return failure();
   }
 
