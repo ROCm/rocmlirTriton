@@ -13,6 +13,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
 
+#include <optional>
 #include <tuple>
 
 namespace mlir {
@@ -34,6 +35,23 @@ enum class MatrixAccelKind {
   ScaledWMMA  /// AMD gfx1250 Scaled Wave Matrix Multiply-Accumulate (F8/F4 with scales)
 };
 
+/// Whether this operand and scale combination is legal for scaled WMMA on
+/// `arch`. Only gfx1250 (WMMA version 3) has scaled WMMA today, and the set
+/// below is its set (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and
+/// block-16 forms of the 16x16x128 f8f6f4 instruction).
+///
+/// Both block sizes accept the same type pairs. `scaleA` / `scaleB` element
+/// types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the E8M0 bitcast):
+/// - E8M0 x E8M0: any mix of f8E4M3FN, f8E5M2, and f4E2M1FN
+/// - f8 x f4: E8M0 on the f8 side and f8E4M3FN on the f4 side
+/// - f4 x f8: f8E4M3FN on the f4 side and E8M0 on the f8 side
+/// - f4 x f4: f8E4M3FN on both sides
+///
+/// The instruction can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does
+/// not lower those encodings, so they are rejected here.
+bool isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA, Type scaleA,
+                                Type elemB, Type scaleB);
+
 /// Check if hardware matrix acceleration (MFMA or WMMA) is available
 /// for the given architecture and data types.
 ///
@@ -44,14 +62,18 @@ enum class MatrixAccelKind {
 ///                   (non-null), indicates this is a scaled GEMM operation.
 /// \param scaleBType Optional scale tensor type for input B. If provided
 ///                   (non-null), indicates this is a scaled GEMM operation.
+/// \param quantBlockSize Optional scale block size. If provided, scaled WMMA
+///                   needs the instruction for that block size (16 or 32);
+///                   otherwise either block size is enough.
 /// \return The kind of matrix acceleration available, or None if not supported
 ///
 /// Scaled GEMM behavior (when scaleAType or scaleBType is provided):
 /// - If input types don't match requirements, falls back to regular
 ///   (non-scaled) MFMA/WMMA if available for the given types
-MatrixAccelKind getMatrixAccelKind(StringRef arch, Type inputTypeA,
-                                   Type inputTypeB, Type scaleAType = Type(),
-                                   Type scaleBType = Type());
+MatrixAccelKind
+getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
+                   Type scaleAType = Type(), Type scaleBType = Type(),
+                   std::optional<int64_t> quantBlockSize = std::nullopt);
 
 /// Get the matrix acceleration kind for a GEMM operation.
 /// Note: This does not check for scale types - use the full getMatrixAccelKind()
