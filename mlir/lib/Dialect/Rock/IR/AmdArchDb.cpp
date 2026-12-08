@@ -439,6 +439,28 @@ FailureOr<int64_t> mlir::rock::getAccelInstrMinKDim(
                               gemmOp.getScaleBType());
 }
 
+bool mlir::rock::supports16BitAccumulation(StringRef arch, Type elemA,
+                                           Type elemB, Type accType) {
+  if (!isa<Float16Type, BFloat16Type>(accType))
+    return false;
+  TargetFeatures features = getKnownTargetFeatures(arch);
+  int wmmaVersion = mlir::getWmmaVersion(features.getISAFamily());
+  // Only WMMA v3 and later. Triton's WMMA table is wider than what it emits:
+  // v1 / v2 have 16-bit accumulators in it, but chooseWmmaInstruction
+  // (AccelerateAMDMatmul.cpp) offers a {f16, f16, f16} candidate only
+  // `if (wmmaVersion == 3)` and otherwise widens the accumulator to f32. Asking
+  // for a 16-bit accumulator there would just make Triton undo it, so the
+  // answer follows what Triton emits, not what the table holds. Lift the gate
+  // for a version once chooseWmmaInstruction offers 16-bit accumulators on it.
+  if (wmmaVersion < 3)
+    return false;
+  // Use a large K so selectFor() matches whichever kDim the table offers.
+  constexpr unsigned largeK = 512;
+  return succeeded(WmmaIntrinsic::selectFor(
+      wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, largeK, elemA, elemB, accType,
+      features.getUnsupportedWmmaFeatures()));
+}
+
 bool mlir::rock::archSupportsAccelFp8(StringRef arch) {
   // Hardware-capability check via the underlying MFMA / WMMA version tables.
   // We deliberately do NOT probe through getMatrixAccelKind here, because

@@ -270,23 +270,28 @@ struct GridwiseGemmRewritePattern : public OpRewritePattern<GridwiseGemmOp> {
 
     Type accType = rock::getAccType(elementTypeA, elementTypeB);
 
-    // TODO: Move this to a generic place (AmdArchDb)
+    // With rock.float16_accumulation, accumulate in a 16-bit type when the
+    // output is 16-bit anyway and the arch has a matching instruction: 16-bit
+    // inputs in their own type, 8-bit inputs in f16.
     auto parentFunc = op->getParentOfType<func::FuncOp>();
-    if (arch.contains("gfx1250") && (accType == b.getF32Type()) &&
-        parentFunc->hasAttrOfType<IntegerAttr>(Float16AccAttr::getMnemonic()) &&
-        parentFunc->getAttrOfType<IntegerAttr>(Float16AccAttr::getMnemonic())
-                .getInt() == 1 &&
+    auto float16Acc =
+        parentFunc->getAttrOfType<IntegerAttr>(Float16AccAttr::getMnemonic());
+    if (float16Acc && float16Acc.getInt() == 1 && accType == b.getF32Type() &&
         elemTypeOut.getIntOrFloatBitWidth() <= 16) {
+      Type candidate;
       if (elementTypeA.getIntOrFloatBitWidth() == 16 &&
           elementTypeB.getIntOrFloatBitWidth() == 16 &&
           elemTypeOut.getIntOrFloatBitWidth() == 16 &&
           elementTypeA == elementTypeB && elementTypeB == elemTypeOut) {
-        accType = elementTypeA;
+        candidate = elementTypeA;
       } else if (elementTypeA.getIntOrFloatBitWidth() == 8 &&
                  elementTypeB.getIntOrFloatBitWidth() == 8 &&
                  !isa<BFloat16Type>(elemTypeOut)) {
-        accType = b.getF16Type();
+        candidate = b.getF16Type();
       }
+      if (candidate && rock::supports16BitAccumulation(arch, elementTypeA,
+                                                       elementTypeB, candidate))
+        accType = candidate;
     }
 
     Value initAcc =

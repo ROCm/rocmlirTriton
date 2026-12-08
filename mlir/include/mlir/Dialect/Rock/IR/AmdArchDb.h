@@ -163,6 +163,16 @@ int64_t getMaxWavesPerEU(StringRef arch);
 /// matches what compiles without spilling.
 int64_t getVGPRsPerEU(StringRef arch);
 
+/// Whether Triton emits a WMMA instruction that multiplies `elemA` by `elemB`
+/// and accumulates in the 16-bit float type `accType` (f16 or bf16). Read from
+/// Triton's WMMA intrinsic table, and only on WMMA v3 and later: the table also
+/// has 16-bit accumulators on v1 / v2 (gfx11 / gfx12), but Triton's
+/// chooseWmmaInstruction (AccelerateAMDMatmul.cpp) does not offer them there
+/// and widens such an accumulator to f32. Instructions the target's variant
+/// disables (gfx1250-strict's restricted WMMA) do not count.
+bool supports16BitAccumulation(StringRef arch, Type elemA, Type elemB,
+                               Type accType);
+
 /// Whether this architecture has any FP8 matrix-acceleration intrinsics
 /// (MFMA on CDNA3+, WMMA on RDNA4+ / GFX1250). Independent of any specific
 /// operation; useful for gating test suites that require an FP8 hardware
