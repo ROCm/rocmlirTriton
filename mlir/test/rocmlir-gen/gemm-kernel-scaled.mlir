@@ -10,6 +10,8 @@
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx950 --operation gemm -pv -scale_a_dtype f32 -scale_b_dtype f32 -quantBlockSize 16 | FileCheck %s --check-prefix=GEMM-SCALED-F32-16
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -pv -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN -quantBlockSize 16 | FileCheck %s --check-prefix=GEMM-SCALED-E4M3-16
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -pv -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN -quantBlockSize 32 | FileCheck %s --check-prefix=GEMM-SCALED-E4M3-32
+// RUN: not rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -scale_a_dtype f8E5M3 -scale_b_dtype f8E8M0FNU -quantBlockSize 16 2>&1 | FileCheck %s --check-prefix=ERR-E5M3-A
+// RUN: not rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E5M3FN -quantBlockSize 16 2>&1 | FileCheck %s --check-prefix=ERR-E5M3-B
 
 // GEMM-SCALED: func.func @rock_gemm
 // GEMM-SCALED-SAME: (%[[ARG0:.*]]: tensor<4096xf4E2M1FN>, %[[ARG1:.*]]: tensor<4096xf4E2M1FN>, %[[ARG2:.*]]: tensor<128xf8E8M0FNU>, %[[ARG3:.*]]: tensor<128xf8E8M0FNU>, %[[ARG4:.*]]: tensor<256xf32>)
@@ -250,3 +252,9 @@
 // GEMM-SCALED-E4M3-32:   arith.extf %{{.*}} : f8E4M3FN to f32
 // GEMM-SCALED-E4M3-32: tensor.expand_shape {{.*}} : tensor<128xf32> into tensor<1x16x8xf32>
 // GEMM-SCALED-E4M3-32: tensor.expand_shape {{.*}} : tensor<128xf32> into tensor<1x16x8xf32>
+
+// E5M3 scales are not supported. gfx1250 has the E5M3 scale format (on FP4
+// operands), but MLIR has no E5M3 float type and Triton does not lower it, so
+// rocmlir-gen rejects the scale type under either spelling, on A or on B.
+// ERR-E5M3-A: Unknown data type: f8E5M3
+// ERR-E5M3-B: Unknown data type: f8E5M3FN
