@@ -184,6 +184,11 @@ int64_t getLDSSize(StringRef arch);
 /// fall back to the maximum across their ISA family.
 int64_t getLastLevelCacheSize(StringRef arch);
 
+/// Width in bits of the num_records field of a buffer resource descriptor (V#)
+/// on this arch, from LLVM's AMDGPU target parser: 32 on most targets, 45 on
+/// those whose descriptor carries a wider extent (gfx1250, gfx13).
+int64_t getBufferNumRecordsWidth(StringRef arch);
+
 /// Whether the architecture supports multi-CTA
 bool supportsMultiCTALaunch(StringRef arch);
 

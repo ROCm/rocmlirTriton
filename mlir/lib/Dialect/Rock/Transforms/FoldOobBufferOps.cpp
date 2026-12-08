@@ -803,6 +803,13 @@ private:
 };
 } // end namespace
 
+/// What the pass needs to know about the target to read a buffer descriptor.
+struct DescriptorTarget {
+  triton::amdgpu::ISAFamily isaFamily;
+  /// Width of the descriptor's num_records field.
+  unsigned numRecordsBits;
+};
+
 /// Whether a descriptor built with `flags` still has the hardware bounds-check
 /// a raw access against `numRecords`. The flags operand lands in different
 /// descriptor fields per target, so this follows the same split
@@ -851,14 +858,14 @@ static bool flagsKeepBoundsCheck(triton::amdgpu::ISAFamily isaFamily,
 /// is not a descriptor whose bound this pass understands. A non-zero stride
 /// turns the descriptor structured, changing both the addressing and the bounds
 /// check, so only the raw form is accepted.
-static std::optional<APInt>
-getDescriptorBound(Value rsrc, triton::amdgpu::ISAFamily isaFamily,
-                   PredicateOracle &oracle) {
+static std::optional<APInt> getDescriptorBound(Value rsrc,
+                                               const DescriptorTarget &target,
+                                               PredicateOracle &oracle) {
   auto makeRsrc = rsrc.getDefiningOp<ROCDL::MakeBufferRsrcOp>();
   if (!makeRsrc || !isIntConstant(makeRsrc.getStride(), 0))
     return std::nullopt;
   std::optional<APInt> flags = matchConstantInt(makeRsrc.getFlags());
-  if (!flags || !flagsKeepBoundsCheck(isaFamily, *flags))
+  if (!flags || !flagsKeepBoundsCheck(target.isaFamily, *flags))
     return std::nullopt;
 
   Value numRecords = makeRsrc.getNumRecords();
@@ -872,9 +879,8 @@ getDescriptorBound(Value rsrc, triton::amdgpu::ISAFamily isaFamily,
   // access past either does varies by target, so a range that could be either
   // declines everywhere rather than modelling one target's rule. The field
   // width is what names all ones.
-  unsigned fieldBits = isaFamily == triton::amdgpu::ISAFamily::CDNA5 ? 45 : 32;
   if (lowest->isZero() ||
-      ugeAtCommonWidth(*highest, APInt::getMaxValue(fieldBits)))
+      ugeAtCommonWidth(*highest, APInt::getMaxValue(target.numRecordsBits)))
     return std::nullopt;
   return highest;
 }
@@ -931,7 +937,7 @@ static bool mayBeVolatile(Attribute aux) {
 /// guarded by a predicate that is already known true. This cheap filter runs
 /// before dataflow so functions without a candidate avoid analysis entirely.
 static bool isPotentiallyDroppable(const BufferAccess &access,
-                                   triton::amdgpu::ISAFamily isaFamily) {
+                                   const DescriptorTarget &target) {
   if (mayBeVolatile(access.aux))
     return false;
 
@@ -939,7 +945,7 @@ static bool isPotentiallyDroppable(const BufferAccess &access,
   if (!makeRsrc || !isIntConstant(makeRsrc.getStride(), 0))
     return false;
   std::optional<APInt> flags = matchConstantInt(makeRsrc.getFlags());
-  if (!flags || !flagsKeepBoundsCheck(isaFamily, *flags))
+  if (!flags || !flagsKeepBoundsCheck(target.isaFamily, *flags))
     return false;
 
   auto select = access.voffset.getDefiningOp<LLVM::SelectOp>();
@@ -996,13 +1002,13 @@ static std::optional<BufferAccess> getUnreadAtomic(Operation *op) {
 /// arm of the emitter's predicating select, that predicate is statically false,
 /// and the access is not volatile.
 static OobShape classifyAccess(const BufferAccess &access,
-                               triton::amdgpu::ISAFamily isaFamily,
+                               const DescriptorTarget &target,
                                PredicateOracle &oracle) {
   if (mayBeVolatile(access.aux))
     return OobShape::None;
 
   std::optional<APInt> numRecords =
-      getDescriptorBound(access.rsrc, isaFamily, oracle);
+      getDescriptorBound(access.rsrc, target, oracle);
   if (!numRecords)
     return OobShape::None;
 
@@ -1030,8 +1036,9 @@ void RockFoldOobBufferOpsPass::runOnOperation() {
   FailureOr<StringAttr> arch = rock::getArchOnFunc(func);
   if (failed(arch))
     return;
-  triton::amdgpu::ISAFamily isaFamily =
-      std::get<0>(rock::getArch(arch->getValue()));
+  DescriptorTarget target{
+      std::get<0>(rock::getArch(arch->getValue())),
+      static_cast<unsigned>(rock::getBufferNumRecordsWidth(arch->getValue()))};
 
   SmallVector<std::pair<ROCDL::RawPtrBufferStoreOp, BufferAccess>>
       candidateStores;
@@ -1043,15 +1050,15 @@ void RockFoldOobBufferOpsPass::runOnOperation() {
     if (auto store = dyn_cast<ROCDL::RawPtrBufferStoreOp>(op)) {
       BufferAccess access{store.getRsrc(), store.getOffset(),
                           store.getSoffset(), store.getAux()};
-      if (isPotentiallyDroppable(access, isaFamily))
+      if (isPotentiallyDroppable(access, target))
         candidateStores.emplace_back(store, access);
     } else if (auto load = dyn_cast<ROCDL::RawPtrBufferLoadOp>(op)) {
       BufferAccess access{load.getRsrc(), load.getOffset(), load.getSoffset(),
                           load.getAux()};
-      if (isPotentiallyDroppable(access, isaFamily))
+      if (isPotentiallyDroppable(access, target))
         candidateLoads.emplace_back(load, access);
     } else if (std::optional<BufferAccess> atomic = getUnreadAtomic(op);
-               atomic && isPotentiallyDroppable(*atomic, isaFamily)) {
+               atomic && isPotentiallyDroppable(*atomic, target)) {
       candidateAtomics.emplace_back(op, *atomic);
     }
     // `rocdl.raw.ptr.buffer.load.async.lds` carries the same masked offsets but
@@ -1074,15 +1081,15 @@ void RockFoldOobBufferOpsPass::runOnOperation() {
     return signalPassFailure();
 
   for (auto [store, access] : candidateStores) {
-    if (classifyAccess(access, isaFamily, oracle) != OobShape::None)
+    if (classifyAccess(access, target, oracle) != OobShape::None)
       deadStores.push_back(store);
   }
   for (auto [load, access] : candidateLoads) {
-    if (classifyAccess(access, isaFamily, oracle) != OobShape::None)
+    if (classifyAccess(access, target, oracle) != OobShape::None)
       deadLoads.push_back(load);
   }
   for (auto [atomic, access] : candidateAtomics) {
-    if (classifyAccess(access, isaFamily, oracle) != OobShape::None)
+    if (classifyAccess(access, target, oracle) != OobShape::None)
       deadAtomics.push_back(atomic);
   }
 

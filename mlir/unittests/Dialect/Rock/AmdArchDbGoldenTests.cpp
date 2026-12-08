@@ -53,6 +53,7 @@ struct ArchRow {
   int64_t minNumCU;
   int64_t maxNumChiplets;
   int64_t lastLevelCacheSize;
+  int64_t bufferNumRecordsWidth;
   bool supportsMultiCTALaunch;
   int64_t maxNumCTAs;
   bool supportsTDM;
@@ -80,6 +81,7 @@ ArchRow snapshot(const char *chip, StringRef arch) {
       getMinNumCU(arch),
       getMaxNumChiplets(arch),
       getLastLevelCacheSize(arch),
+      getBufferNumRecordsWidth(arch),
       supportsMultiCTALaunch(arch),
       getMaxNumCTAs(arch),
       supportsTDM(arch),
@@ -115,6 +117,7 @@ void expectRowEq(const ArchRow &expected, const ArchRow &actual) {
   ROW_EQ(minNumCU);
   ROW_EQ(maxNumChiplets);
   ROW_EQ(lastLevelCacheSize);
+  ROW_EQ(bufferNumRecordsWidth);
   ROW_EQ(supportsMultiCTALaunch);
   ROW_EQ(maxNumCTAs);
   ROW_EQ(supportsTDM);
@@ -132,33 +135,33 @@ void expectRowEq(const ArchRow &expected, const ArchRow &actual) {
 //
 // Columns, in order:
 //   chip, family, mfma, wmma, isCDNA, isRDNA, wave, LDS, wavesPerEU, VGPRs,
-//   minCU, maxChiplets, LLC, multiCTA, maxCTAs, TDM, maxKpack, nonPow2KPerBlock,
-//   bf16x3, tanh, accelFp8, scaledGemm, nonKPackedScaled
+//   minCU, maxChiplets, LLC, numRecordsBits, multiCTA, maxCTAs, TDM, maxKpack,
+//   nonPow2KPerBlock, bf16x3, tanh, accelFp8, scaledGemm, nonKPackedScaled
 constexpr bool T = true, F = false;
 const ArchRow kGolden[] = {
   // CDNA2
-  {"gfx90a",  ISAFamily::CDNA2,   2, 0, T, F, 64,  64 * kKiB,  8,  512, 104, 1,   8 * kMiB, F,  1, F, 2, T, F, F, F, F, F},
+  {"gfx90a",  ISAFamily::CDNA2,   2, 0, T, F, 64,  64 * kKiB,  8,  512, 104, 1,   8 * kMiB, 32, F,  1, F, 2, T, F, F, F, F, F},
   // CDNA3
-  {"gfx942",  ISAFamily::CDNA3,   3, 0, T, F, 64,  64 * kKiB,  8,  512,  20, 8, 256 * kMiB, F,  1, F, 2, T, F, F, T, F, F},
+  {"gfx942",  ISAFamily::CDNA3,   3, 0, T, F, 64,  64 * kKiB,  8,  512,  20, 8, 256 * kMiB, 32, F,  1, F, 2, T, F, F, T, F, F},
   // CDNA4
-  {"gfx950",  ISAFamily::CDNA4,   4, 0, T, F, 64, 160 * kKiB,  8,  512, 256, 8, 256 * kMiB, F,  1, F, 1, F, T, F, T, T, T},
+  {"gfx950",  ISAFamily::CDNA4,   4, 0, T, F, 64, 160 * kKiB,  8,  512, 256, 8, 256 * kMiB, 32, F,  1, F, 1, F, T, F, T, T, T},
   // RDNA3 / RDNA3.5
-  {"gfx1100", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  96 * kMiB, F,  1, F, 2, T, F, F, F, F, F},
-  {"gfx1101", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  64 * kMiB, F,  1, F, 2, T, F, F, F, F, F},
-  {"gfx1102", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1024,   2, 1,  32 * kMiB, F,  1, F, 2, T, F, F, F, F, F},
-  {"gfx1151", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  32 * kMiB, F,  1, F, 2, T, F, F, F, F, F},
+  {"gfx1100", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  96 * kMiB, 32, F,  1, F, 2, T, F, F, F, F, F},
+  {"gfx1101", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  64 * kMiB, 32, F,  1, F, 2, T, F, F, F, F, F},
+  {"gfx1102", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1024,   2, 1,  32 * kMiB, 32, F,  1, F, 2, T, F, F, F, F, F},
+  {"gfx1151", ISAFamily::RDNA3,   0, 1, F, T, 32,  64 * kKiB, 16, 1536,   2, 1,  32 * kMiB, 32, F,  1, F, 2, T, F, F, F, F, F},
   // RDNA4m
-  {"gfx1170", ISAFamily::RDNA4m,  0, 2, F, T, 32,  64 * kKiB, 16, 1024,   2, 1,   1 * kMiB, F,  1, F, 2, T, F, F, T, F, F},
+  {"gfx1170", ISAFamily::RDNA4m,  0, 2, F, T, 32,  64 * kKiB, 16, 1024,   2, 1,   1 * kMiB, 32, F,  1, F, 2, T, F, F, T, F, F},
   // RDNA4
-  {"gfx1200", ISAFamily::RDNA4,   0, 2, F, T, 32,  64 * kKiB, 16, 1536,  12, 1,  32 * kMiB, F,  1, F, 2, T, F, F, T, F, F},
-  {"gfx1201", ISAFamily::RDNA4,   0, 2, F, T, 32,  64 * kKiB, 16, 1536,  12, 1,  64 * kMiB, F,  1, F, 2, T, F, F, T, F, F},
+  {"gfx1200", ISAFamily::RDNA4,   0, 2, F, T, 32,  64 * kKiB, 16, 1536,  12, 1,  32 * kMiB, 32, F,  1, F, 2, T, F, F, T, F, F},
+  {"gfx1201", ISAFamily::RDNA4,   0, 2, F, T, 32,  64 * kKiB, 16, 1536,  12, 1,  64 * kMiB, 32, F,  1, F, 2, T, F, F, T, F, F},
   // CDNA5. gfx1250-strict is a code-object variant of gfx1250 and must answer
   // every arch-only query the same way.
-  {"gfx1250",        ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, T, 16, T, 1, T, F, T, T, T, F},
-  {"gfx1250-strict", ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, T, 16, T, 1, T, F, T, T, T, F},
-  {"gfx1251",        ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, T, 16, T, 1, T, F, T, T, T, F},
+  {"gfx1250",        ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, 45, T, 16, T, 1, T, F, T, T, T, F},
+  {"gfx1250-strict", ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, 45, T, 16, T, 1, T, F, T, T, T, F},
+  {"gfx1251",        ISAFamily::CDNA5, 0, 3, T, F, 32, 320 * kKiB, 16, 1024, 256, 8, 192 * kMiB, 45, T, 16, T, 1, T, F, T, T, T, F},
   // GFX1310
-  {"gfx1310", ISAFamily::GFX1310, 0, 0, F, T, 32, 192 * kKiB, 16, 1024,  32, 1, 256 * kMiB, F,  1, F, 1, T, F, F, F, F, F},
+  {"gfx1310", ISAFamily::GFX1310, 0, 0, F, T, 32, 192 * kKiB, 16, 1024,  32, 1, 256 * kMiB, 45, F,  1, F, 1, T, F, F, F, F, F},
 };
 // clang-format on
 

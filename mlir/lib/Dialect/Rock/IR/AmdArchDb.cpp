@@ -666,6 +666,16 @@ int64_t mlir::rock::getVGPRsPerEU(StringRef arch) {
                                             32);
 }
 
+int64_t mlir::rock::getBufferNumRecordsWidth(StringRef arch) {
+  std::optional<unsigned> width =
+      getLLVMTargetInfo(arch).getBufferResourceNumRecordsWidth();
+  if (!width)
+    llvm::report_fatal_error(
+        llvm::Twine("LLVM does not know the buffer num_records width of '") +
+        arch + "'");
+  return *width;
+}
+
 bool mlir::rock::supportsMultiCTALaunch(StringRef arch) {
   return getKnownTargetFeatures(arch).supportsMultiCTALaunch();
 }
