@@ -130,10 +130,28 @@ static LogicalResult verifyScales(OpType op, Value matrix, Value scale,
   return success();
 }
 
-// f8E4M3FN is the gfx1250 scale used by v_wmma_scale16 (block 16) and by the
-// fp4 side of a mixed pair. The legal pairs match the 16x16x128 f8f6f4
-// instruction; FP6 stays out because Triton cannot lower it. E8M0/E8M0 pairs
-// are not checked here.
+static bool isE4M3ScaleValue(Value scale) {
+  return scale && isa<Float8E4M3FNType>(getElementTypeOrSelf(scale.getType()));
+}
+
+// f8E4M3FN is the gfx1250 WMMA scale. Both forms of the 16x16x128 f8f6f4
+// instruction take it: v_wmma_scale16 (block 16) and v_wmma_scale (block 32).
+// No other block size has a scaled WMMA instruction, and TTIR accepts only 16
+// or 32. E8M0 scales are not checked here.
+static LogicalResult
+verifyE4M3ScaleBlockSize(Operation *op, Value scaleA, Value scaleB,
+                         std::optional<int64_t> blockSize) {
+  if (!isE4M3ScaleValue(scaleA) && !isE4M3ScaleValue(scaleB))
+    return success();
+  if (blockSize == 16 || blockSize == 32)
+    return success();
+  return op->emitOpError("f8E4M3FN scales require quantBlockSize 16 or 32");
+}
+
+// f8E4M3FN is legal on fp4 x fp4 (both sides) and on the fp4 side of a mixed
+// fp8/fp4 pair. The legal pairs match the 16x16x128 f8f6f4 instruction at
+// both block sizes; FP6 stays out because Triton cannot lower it. E8M0/E8M0
+// pairs are not checked here.
 static LogicalResult verifyE4M3ScaledWmmaCombo(Operation *op, Type elemA,
                                                Type scaleA, Type elemB,
                                                Type scaleB) {
@@ -1417,16 +1435,11 @@ LogicalResult GemmOp::verify() {
       failed(verifyScale(getScaleB(), /*isA=*/false)))
     return failure();
 
-  // E4M3 scales use the 16-wide WMMA scale intrinsic. TTIR accepts only 16 or
-  // 32. A mixed E8M0/E4M3 pair is legal only for mixed fp8/fp4, checked
-  // below. E8M0 block-32 graphs are unchanged.
-  auto isE4M3Scale = [](Value scale) {
-    return scale && isa<Float8E4M3FNType>(
-                        cast<ShapedType>(scale.getType()).getElementType());
-  };
-  if ((isE4M3Scale(getScaleA()) || isE4M3Scale(getScaleB())) &&
-      getQuantBlockSize().value_or(0) != 16)
-    return emitOpError("f8E4M3FN scales require quantBlockSize 16");
+  // E4M3 scales need block 16 or 32. A mixed E8M0/E4M3 pair is legal only for
+  // mixed fp8/fp4, checked below. E8M0 graphs are unchanged.
+  if (failed(verifyE4M3ScaleBlockSize(getOperation(), getScaleA(), getScaleB(),
+                                      getQuantBlockSize())))
+    return failure();
 
   if (hasScaleA &&
       failed(verifyE4M3ScaledWmmaCombo(
@@ -1523,16 +1536,11 @@ LogicalResult GridwiseGemmOp::verify() {
                           /*isA=*/false))) {
     return failure();
   }
-  // Same rule as GemmOp: an E4M3 scale, on either side, uses the 16-wide
-  // WMMA scale intrinsic. A mixed E8M0/E4M3 pair is legal only for the
-  // fp8/fp4 combinations checked below.
-  auto isE4M3Scale = [](Value scale) {
-    return scale && isa<Float8E4M3FNType>(
-                        cast<ShapedType>(scale.getType()).getElementType());
-  };
-  if ((isE4M3Scale(scaleA) || isE4M3Scale(scaleB)) &&
-      getQuantBlockSize().value_or(0) != 16)
-    return emitOpError("f8E4M3FN scales require quantBlockSize 16");
+  // Same rules as GemmOp: E4M3 scales need block 16 or 32, and a mixed
+  // E8M0/E4M3 pair is legal only for the fp8/fp4 combinations checked below.
+  if (failed(verifyE4M3ScaleBlockSize(getOperation(), scaleA, scaleB,
+                                      getQuantBlockSize())))
+    return failure();
   if (hasScaleA && failed(verifyE4M3ScaledWmmaCombo(
                        getOperation(), getA().getType().getElementType(),
                        getElementTypeOrSelf(scaleA.getType()),
@@ -1708,15 +1716,11 @@ LogicalResult BlockwiseGemmOp::verify() {
     return emitOpError(
         "scaleA and scaleB must both be present or both be null.");
 
-  // Same rule as GemmOp: an E4M3 scale, on either side, uses the 16-wide
-  // WMMA scale intrinsic. i8 remains the E8M0 bitcast and keeps block 32.
-  auto isE4M3Scale = [](Value scale) {
-    return scale && isa<Float8E4M3FNType>(
-                        cast<ShapedType>(scale.getType()).getElementType());
-  };
-  if ((isE4M3Scale(getMatrixScaleA()) || isE4M3Scale(getMatrixScaleB())) &&
-      getQuantBlockSize().value_or(0) != 16)
-    return emitOpError("f8E4M3FN scales require quantBlockSize 16");
+  // Same rules as GemmOp: E4M3 scales need block 16 or 32. i8 remains the
+  // E8M0 bitcast and is not checked here.
+  if (failed(verifyE4M3ScaleBlockSize(getOperation(), getMatrixScaleA(),
+                                      getMatrixScaleB(), getQuantBlockSize())))
+    return failure();
 
   if (hasScaleA) {
     Type elemA = getMatrixAOrigElemType().value_or(

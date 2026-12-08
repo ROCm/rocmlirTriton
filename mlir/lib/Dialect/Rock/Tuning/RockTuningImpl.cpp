@@ -1733,9 +1733,9 @@ static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
       } else {
         problemOS << "false" << sep;
       }
-      // rocmlir-gen defaults this to 32. E4M3 scales are only legal at 16, so
-      // the problem string has to carry the value or a replay fails
-      // verification.
+      // rocmlir-gen defaults this to 32. The block size selects the scaled
+      // instruction (block 16 or 32), so the problem string has to carry it
+      // or a replay tunes a different kernel.
       if (rGemmOp.getQuantBlockSize().has_value()) {
         problemOS << "-quantBlockSize " << rGemmOp.getQuantBlockSize().value()
                   << sep;
