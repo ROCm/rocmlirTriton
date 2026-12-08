@@ -81,6 +81,10 @@ static ROCDL::TargetInfo getLLVMTargetInfo(StringRef arch) {
   return *info;
 }
 
+bool mlir::rock::isKnownArch(StringRef arch) {
+  return getTargetFeatures(arch).getISAFamily() != ISAFamily::Unknown;
+}
+
 std::tuple<ISAFamily, StringRef> mlir::rock::getArch(StringRef arch) {
   auto [chip, _] = parseArchString(arch);
   return std::make_tuple(getKnownTargetFeatures(arch).getISAFamily(), chip);

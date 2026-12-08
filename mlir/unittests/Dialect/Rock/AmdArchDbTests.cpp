@@ -631,6 +631,20 @@ TEST(AmdArchDbTest, IsRDNA) {
   EXPECT_FALSE(isRDNA("amdgcn-amd-amdhsa:gfx942"));
 }
 
+// --- isKnownArch ---
+
+TEST(AmdArchDbTest, IsKnownArch) {
+  EXPECT_TRUE(isKnownArch("gfx942"));
+  EXPECT_TRUE(isKnownArch("gfx1250-strict"));
+  EXPECT_TRUE(isKnownArch("amdgcn-amd-amdhsa:gfx950:sramecc+:xnack-"));
+  // Chips Triton has no ISA family for.
+  EXPECT_FALSE(isKnownArch("gfx908"));
+  EXPECT_FALSE(isKnownArch("gfx1030"));
+  EXPECT_FALSE(isKnownArch("gfx999"));
+  EXPECT_FALSE(isKnownArch("badarch"));
+  EXPECT_FALSE(isKnownArch(""));
+}
+
 // --- getArch (arch-string parsing) ---
 
 TEST(AmdArchDbTest, GetArchChipParsingGfx1170) {
