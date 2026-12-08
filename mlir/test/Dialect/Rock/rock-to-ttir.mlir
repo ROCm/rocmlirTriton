@@ -1021,3 +1021,42 @@ func.func @test_clamp_min_outer_unordered_bounds_unchanged(%arg0: tensor<64xf32>
   return %1 : tensor<64xf32>
 }
 
+
+// -----
+
+// Test: two clamps in a row (max-min-max-min, e.g. two migraphx.clip ops back to
+// back). The middle ops belong to two overlapping idioms; folding them must not
+// erase the same op twice ("dialect conversion attempted to replace a root
+// operation that has no parent block").
+
+// CHECK-LABEL: @test_clamp_chain_max_first
+//      CHECK:   tt.clampf
+//      CHECK:   return
+func.func @test_clamp_chain_max_first(%arg0: tensor<64xf32>) -> tensor<64xf32> attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel} {
+  %lo = arith.constant dense<0.000000e+00> : tensor<64xf32>
+  %hi = arith.constant dense<6.000000e+00> : tensor<64xf32>
+  %lo2 = arith.constant dense<-5.998700e+00> : tensor<64xf32>
+  %hi2 = arith.constant dense<5.998500e+00> : tensor<64xf32>
+  %0 = arith.maxnumf %arg0, %lo fastmath<nnan> : tensor<64xf32>
+  %1 = arith.minnumf %0, %hi fastmath<nnan> : tensor<64xf32>
+  %2 = arith.maxnumf %1, %lo2 fastmath<nnan> : tensor<64xf32>
+  %3 = arith.minnumf %2, %hi2 fastmath<nnan> : tensor<64xf32>
+  return %3 : tensor<64xf32>
+}
+
+// -----
+
+// CHECK-LABEL: @test_clamp_chain_min_first
+//      CHECK:   tt.clampf
+//      CHECK:   return
+func.func @test_clamp_chain_min_first(%arg0: tensor<64xf32>) -> tensor<64xf32> attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel} {
+  %lo = arith.constant dense<0.000000e+00> : tensor<64xf32>
+  %hi = arith.constant dense<6.000000e+00> : tensor<64xf32>
+  %lo2 = arith.constant dense<1.000000e+00> : tensor<64xf32>
+  %hi2 = arith.constant dense<4.000000e+00> : tensor<64xf32>
+  %0 = arith.minnumf %arg0, %hi fastmath<nnan> : tensor<64xf32>
+  %1 = arith.maxnumf %0, %lo fastmath<nnan> : tensor<64xf32>
+  %2 = arith.minnumf %1, %hi2 fastmath<nnan> : tensor<64xf32>
+  %3 = arith.maxnumf %2, %lo2 fastmath<nnan> : tensor<64xf32>
+  return %3 : tensor<64xf32>
+}
