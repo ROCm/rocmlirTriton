@@ -8,6 +8,8 @@
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx950 --operation gemm --transScaleB -pv | FileCheck %s --check-prefix=GEMM-SCALED-TRANSB
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx950 --operation gemm -pv -scale_a_dtype f32 -scale_b_dtype f32 | FileCheck %s --check-prefix=GEMM-SCALED-F32
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx950 --operation gemm -pv -scale_a_dtype f32 -scale_b_dtype f32 -quantBlockSize 16 | FileCheck %s --check-prefix=GEMM-SCALED-F32-16
+// RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -pv -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN -quantBlockSize 16 | FileCheck %s --check-prefix=GEMM-SCALED-E4M3-16
+// RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -pv -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN -quantBlockSize 32 | FileCheck %s --check-prefix=GEMM-SCALED-E4M3-32
 
 // GEMM-SCALED: func.func @rock_gemm
 // GEMM-SCALED-SAME: (%[[ARG0:.*]]: tensor<4096xf4E2M1FN>, %[[ARG1:.*]]: tensor<4096xf4E2M1FN>, %[[ARG2:.*]]: tensor<128xf8E8M0FNU>, %[[ARG3:.*]]: tensor<128xf8E8M0FNU>, %[[ARG4:.*]]: tensor<256xf32>)
@@ -208,3 +210,43 @@
 // GEMM-SCALED-F32-16-NEXT: %[[MUL_OUT:.*]] = arith.mulf %[[A_MUL]], %[[B_MUL]] : f32
 // GEMM-SCALED-F32-16-NEXT: arith.addf %[[MUL_OUT]], %[[C_OUT]] : f32
 // GEMM-SCALED-F32-16-NEXT: linalg.yield
+
+// gfx1250 E4M3 scales at block 16 (v_wmma_scale16). K = 256, so each row has
+// 256 / 16 = 16 scales. The scales stay f8E4M3FN in the kernel and in the host
+// reference, which decodes them with arith.extf. B is K-packed (transB).
+// GEMM-SCALED-E4M3-16: func.func @rock_gemm
+// GEMM-SCALED-E4M3-16-SAME: (%[[ARG0:.*]]: tensor<4096xf4E2M1FN>, %[[ARG1:.*]]: tensor<4096xf4E2M1FN>, %[[ARG2:.*]]: tensor<256xf8E4M3FN>, %[[ARG3:.*]]: tensor<256xf8E4M3FN>, %[[ARG4:.*]]: tensor<256xf32>)
+// GEMM-SCALED-E4M3-16: rock.transform %[[ARG2]]
+// GEMM-SCALED-E4M3-16-SAME: tensor<256xf8E4M3FN> to tensor<1x16x16xf8E4M3FN>
+// GEMM-SCALED-E4M3-16: rock.transform %[[ARG3]]
+// GEMM-SCALED-E4M3-16-SAME: tensor<256xf8E4M3FN> to tensor<1x16x16xf8E4M3FN>
+// GEMM-SCALED-E4M3-16: rock.gemm %{{.*}} scaled by %{{.*}} * tr %{{.*}} scaled by %{{.*}} {quantBlockSize = 16 : i64}
+// GEMM-SCALED-E4M3-16-SAME: tensor<1x16x256xf4E2M1FN> scaled by tensor<1x16x16xf8E4M3FN> * tensor<1x16x256xf4E2M1FN> scaled by tensor<1x16x16xf8E4M3FN> -> tensor<1x16x16xf32>
+// GEMM-SCALED-E4M3-16: func.func @host_naive_gemm
+// GEMM-SCALED-E4M3-16-SAME: (%[[A:.*]]: tensor<4096xf4E2M1FN>, %[[B:.*]]: tensor<4096xf4E2M1FN>, %[[SCALEA:.*]]: tensor<256xf8E4M3FN>, %[[SCALEB:.*]]: tensor<256xf8E4M3FN>, %[[C:.*]]: tensor<256xf32>)
+// GEMM-SCALED-E4M3-16: linalg.generic {{.*}} ins(%[[SCALEA]] : tensor<256xf8E4M3FN>)
+// GEMM-SCALED-E4M3-16:   arith.extf %{{.*}} : f8E4M3FN to f32
+// GEMM-SCALED-E4M3-16: linalg.generic {{.*}} ins(%[[SCALEB]] : tensor<256xf8E4M3FN>)
+// GEMM-SCALED-E4M3-16:   arith.extf %{{.*}} : f8E4M3FN to f32
+// GEMM-SCALED-E4M3-16: tensor.expand_shape {{.*}} : tensor<256xf32> into tensor<1x16x16xf32>
+// GEMM-SCALED-E4M3-16: tensor.expand_shape {{.*}} : tensor<256xf32> into tensor<1x16x16xf32>
+
+// gfx1250 E4M3 scales at block 32 (v_wmma_scale). K = 256, so each row has
+// 256 / 32 = 8 scales. The scales stay f8E4M3FN in the kernel and in the host
+// reference, which decodes them with arith.extf. B is K-packed (transB).
+// GEMM-SCALED-E4M3-32: func.func @rock_gemm
+// GEMM-SCALED-E4M3-32-SAME: (%[[ARG0:.*]]: tensor<4096xf4E2M1FN>, %[[ARG1:.*]]: tensor<4096xf4E2M1FN>, %[[ARG2:.*]]: tensor<128xf8E4M3FN>, %[[ARG3:.*]]: tensor<128xf8E4M3FN>, %[[ARG4:.*]]: tensor<256xf32>)
+// GEMM-SCALED-E4M3-32: rock.transform %[[ARG2]]
+// GEMM-SCALED-E4M3-32-SAME: tensor<128xf8E4M3FN> to tensor<1x16x8xf8E4M3FN>
+// GEMM-SCALED-E4M3-32: rock.transform %[[ARG3]]
+// GEMM-SCALED-E4M3-32-SAME: tensor<128xf8E4M3FN> to tensor<1x16x8xf8E4M3FN>
+// GEMM-SCALED-E4M3-32: rock.gemm %{{.*}} scaled by %{{.*}} * tr %{{.*}} scaled by %{{.*}} {quantBlockSize = 32 : i64}
+// GEMM-SCALED-E4M3-32-SAME: tensor<1x16x256xf4E2M1FN> scaled by tensor<1x16x8xf8E4M3FN> * tensor<1x16x256xf4E2M1FN> scaled by tensor<1x16x8xf8E4M3FN> -> tensor<1x16x16xf32>
+// GEMM-SCALED-E4M3-32: func.func @host_naive_gemm
+// GEMM-SCALED-E4M3-32-SAME: (%[[A:.*]]: tensor<4096xf4E2M1FN>, %[[B:.*]]: tensor<4096xf4E2M1FN>, %[[SCALEA:.*]]: tensor<128xf8E4M3FN>, %[[SCALEB:.*]]: tensor<128xf8E4M3FN>, %[[C:.*]]: tensor<256xf32>)
+// GEMM-SCALED-E4M3-32: linalg.generic {{.*}} ins(%[[SCALEA]] : tensor<128xf8E4M3FN>)
+// GEMM-SCALED-E4M3-32:   arith.extf %{{.*}} : f8E4M3FN to f32
+// GEMM-SCALED-E4M3-32: linalg.generic {{.*}} ins(%[[SCALEB]] : tensor<128xf8E4M3FN>)
+// GEMM-SCALED-E4M3-32:   arith.extf %{{.*}} : f8E4M3FN to f32
+// GEMM-SCALED-E4M3-32: tensor.expand_shape {{.*}} : tensor<128xf32> into tensor<1x16x8xf32>
+// GEMM-SCALED-E4M3-32: tensor.expand_shape {{.*}} : tensor<128xf32> into tensor<1x16x8xf32>
