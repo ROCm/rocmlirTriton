@@ -440,6 +440,22 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
                                e.f8e8m0, /*quantBlockSize=*/16),
             MatrixAccelKind::ScaledWMMA);
 
+  // E4M3 scales use the same type pairs at both block sizes: v_wmma_scale
+  // (block 32) has the scale-format field too.
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f4e2m1fn, e.f8e4m3fn,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f4e2m1fn, e.f8e8m0,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f8e5m2, e.f8e4m3fn,
+                               e.f8e8m0, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  // An E4M3 scale on an f8 operand is illegal at block 32 as at block 16.
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::None);
+
   // Without scales, F8 on gfx1250 falls back to regular WMMA
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn),
             MatrixAccelKind::WMMA);
