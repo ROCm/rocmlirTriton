@@ -131,6 +131,26 @@ func.func @rock_scaled_gemm(%a : tensor<32x64xf4E2M1FN>, %b : tensor<1x32x128xf4
 // CHECK-NEXT: rock.gemm
 // CHECK-NEXT: rock.store
 
+// gfx1250 E4M3 scales on fp4 x fp4, at block 16 (v_wmma_scale16) and block 32
+// (v_wmma_scale). K = 128.
+func.func @rock_scaled_gemm_e4m3_block16(%a : tensor<64x128xf4E2M1FN>, %b : tensor<128x32xf4E2M1FN>, %scaleA : tensor<64x8xf8E4M3FN>, %scaleB : tensor<32x8xf8E4M3FN>, %out : tensor<64x32xf32>) -> tensor<64x32xf32> attributes {rock.arch = "gfx1250"} {
+  %gemm_result = rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 16 : i64}
+  : tensor<64x128xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x8xf8E4M3FN> -> tensor<64x32xf32>
+  %result = rock.store %gemm_result to %out by set : tensor<64x32xf32> -> tensor<64x32xf32> to tensor<64x32xf32>
+  func.return %result : tensor<64x32xf32>
+}
+// CHECK-LABEL: func.func @rock_scaled_gemm_e4m3_block16
+// CHECK-NEXT: rock.gemm {{.*}} scaled by {{.*}} * {{.*}} scaled by {{.*}} {quantBlockSize = 16 : i64} : tensor<64x128xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x8xf8E4M3FN>
+
+func.func @rock_scaled_gemm_e4m3_block32(%a : tensor<64x128xf4E2M1FN>, %b : tensor<128x32xf4E2M1FN>, %scaleA : tensor<64x4xf8E4M3FN>, %scaleB : tensor<32x4xf8E4M3FN>, %out : tensor<64x32xf32>) -> tensor<64x32xf32> attributes {rock.arch = "gfx1250"} {
+  %gemm_result = rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+  : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  %result = rock.store %gemm_result to %out by set : tensor<64x32xf32> -> tensor<64x32xf32> to tensor<64x32xf32>
+  func.return %result : tensor<64x32xf32>
+}
+// CHECK-LABEL: func.func @rock_scaled_gemm_e4m3_block32
+// CHECK-NEXT: rock.gemm {{.*}} scaled by {{.*}} * {{.*}} scaled by {{.*}} {quantBlockSize = 32 : i64} : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN>
+
 
 // Affine maps needed when testing transform
 #map0 = affine_map<(d0, d1, d2, d3, d4) -> (d1, d0, d2, d3 - 1, d4 - 2)>
