@@ -12,6 +12,8 @@
 // RUN: rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -pv -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN -quantBlockSize 32 | FileCheck %s --check-prefix=GEMM-SCALED-E4M3-32
 // RUN: not rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -scale_a_dtype f8E5M3 -scale_b_dtype f8E8M0FNU -quantBlockSize 16 2>&1 | FileCheck %s --check-prefix=ERR-E5M3-A
 // RUN: not rocmlir-gen -t f4E2M1FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E5M3FN -quantBlockSize 16 2>&1 | FileCheck %s --check-prefix=ERR-E5M3-B
+// RUN: not rocmlir-gen -t f6E2M3FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -quantBlockSize 32 2>&1 | FileCheck %s --check-prefix=ERR-F6E2M3
+// RUN: not rocmlir-gen -t f8E4M3FN_f6E3M2FN -m 16 -n 16 -k 256 -out_dtype f32 --scaledGemm --arch gfx1250 --operation gemm -transB=true -quantBlockSize 32 2>&1 | FileCheck %s --check-prefix=ERR-F6E3M2
 
 // GEMM-SCALED: func.func @rock_gemm
 // GEMM-SCALED-SAME: (%[[ARG0:.*]]: tensor<4096xf4E2M1FN>, %[[ARG1:.*]]: tensor<4096xf4E2M1FN>, %[[ARG2:.*]]: tensor<128xf8E8M0FNU>, %[[ARG3:.*]]: tensor<128xf8E8M0FNU>, %[[ARG4:.*]]: tensor<256xf32>)
@@ -258,3 +260,8 @@
 // rocmlir-gen rejects the scale type under either spelling, on A or on B.
 // ERR-E5M3-A: Unknown data type: f8E5M3
 // ERR-E5M3-B: Unknown data type: f8E5M3FN
+
+// FP6 data is not supported. gfx1250 scaled WMMA has FP6 formats, but
+// Triton does not lower them, so rocmlir-gen rejects f6 as A or as B.
+// ERR-F6E2M3: Unknown data type: f6E2M3FN
+// ERR-F6E3M2: Unknown data type: f6E3M2FN

@@ -841,6 +841,30 @@ func.func @gemm_e4m3_scale_block_64(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x
   func.return
 }
 
+// FP6 operands are not gemm inputs. gfx1250 scaled WMMA has FP6 formats, but
+// Triton does not lower them, so rock.gemm's operand types leave f6 out.
+// Both cases use a scale pair that would be legal for f8 or f4.
+
+// f6E2M3FN on A.
+func.func @gemm_scaled_f6e2m3_operand_a(%a: tensor<64x128xf6E2M3FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E8M0FNU>,
+                                  %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{operand #0 must be tensor of}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf6E2M3FN> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
+  func.return
+}
+
+// f6E3M2FN on B.
+func.func @gemm_scaled_f6e3m2_operand_b(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf6E3M2FN>,
+                                  %scaleA: tensor<64x8xf8E8M0FNU>,
+                                  %scaleB: tensor<32x8xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{operand #1 must be tensor of}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 16 : i64}
+    : tensor<64x128xf8E4M3FN> scaled by tensor<64x8xf8E8M0FNU> * tensor<128x32xf6E3M2FN> scaled by tensor<32x8xf8E8M0FNU> -> tensor<64x32xf32>
+  func.return
+}
+
 // kPerBlock in tuning params must be divisible by quantBlockSize
 func.func @gemm_kperblock_not_divisible_by_quantblocksize(
     %a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
