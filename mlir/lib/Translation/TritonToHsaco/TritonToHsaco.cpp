@@ -36,7 +36,6 @@
 #include "mlir/Tools/mlir-translate/Translation.h"
 #include "mlir/Translation/KernelMetadataTranslation.h"
 
-#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Tools/Sys/GetEnv.h"
 

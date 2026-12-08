@@ -21,9 +21,6 @@ target_link_libraries(MLIRRockTuning
   MLIRIR
 )
 
-# RockTuningImpl.cpp includes Triton's TargetFeatures.h for the ISAFamily enum
-rocmlir_add_triton_includes(MLIRRockTuning)
-
 # One generated .inc per <arch, kernel, data type> key, so that regenerating one
 # architecture touches only its own files. Collect whatever is checked in into
 # the manifest ParamLookupTable.cpp includes. CONFIGURE_DEPENDS so a newly
