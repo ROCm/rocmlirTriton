@@ -579,6 +579,40 @@ TEST(AmdArchDbTest, SupportsTDM) {
   EXPECT_TRUE(supportsTDM("gfx1250"));  // GFX1250
 }
 
+// --- supports16BitAccumulation ---
+//
+// Read off Triton's WMMA intrinsic table. That table is wider than what
+// Triton's chooseWmmaInstruction emits (no 16-bit accumulator before WMMA v3),
+// which these tests pin so that closing the gap is a visible change.
+
+TEST(AmdArchDbTest, Supports16BitAccumulation) {
+  ArchTestEnv e;
+  // gfx1250 (WMMA v3): f16 accumulate and fp8 -> f16, but no bf16 accumulate.
+  EXPECT_TRUE(supports16BitAccumulation("gfx1250", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx1250", e.bf16, e.bf16, e.bf16));
+  EXPECT_TRUE(
+      supports16BitAccumulation("gfx1250", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // gfx1250-strict disables every v3 16-bit-input WMMA.
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1250-strict", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1250-strict", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // WMMA v1 / v2: the table has f16 and bf16 accumulate, but no fp8 -> f16.
+  for (StringRef arch : {"gfx1100", "gfx1170", "gfx1200"}) {
+    SCOPED_TRACE(arch.str());
+    EXPECT_TRUE(supports16BitAccumulation(arch, e.f16, e.f16, e.f16));
+    EXPECT_TRUE(supports16BitAccumulation(arch, e.bf16, e.bf16, e.bf16));
+  }
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1200", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // No WMMA at all.
+  EXPECT_FALSE(supports16BitAccumulation("gfx942", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx950", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx1310", e.f16, e.f16, e.f16));
+  // Not a 16-bit float accumulator.
+  EXPECT_FALSE(supports16BitAccumulation("gfx1250", e.f16, e.f16, e.f32));
+}
+
 // --- tritonLowersTanhToNativeInst ---
 //
 // Mirrors the GFX1250 gate on the __triton_hip_fast_tanhf rewrite in Triton's

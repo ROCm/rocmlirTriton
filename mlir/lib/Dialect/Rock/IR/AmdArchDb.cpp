@@ -439,6 +439,21 @@ FailureOr<int64_t> mlir::rock::getAccelInstrMinKDim(
                               gemmOp.getScaleBType());
 }
 
+bool mlir::rock::supports16BitAccumulation(StringRef arch, Type elemA,
+                                           Type elemB, Type accType) {
+  if (!isa<Float16Type, BFloat16Type>(accType))
+    return false;
+  TargetFeatures features = getKnownTargetFeatures(arch);
+  int wmmaVersion = mlir::getWmmaVersion(features.getISAFamily());
+  if (wmmaVersion == 0)
+    return false;
+  // Use a large K so selectFor() matches whichever kDim the table offers.
+  constexpr unsigned largeK = 512;
+  return succeeded(WmmaIntrinsic::selectFor(
+      wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, largeK, elemA, elemB, accType,
+      features.getUnsupportedWmmaFeatures()));
+}
+
 bool mlir::rock::archSupportsAccelFp8(StringRef arch) {
   // Hardware-capability check via the underlying MFMA / WMMA version tables.
   // We deliberately do NOT probe through getMatrixAccelKind here, because
