@@ -10,8 +10,10 @@
 // scales: a single 32-bit register. (Block 16 would give a 64-bit register
 // pair and v_wmma_scale16, see scaled_wmma16_assembly.mlir.)
 //
-// Every pair uses E8M0 scales. The Rock verifier accepts f8E4M3FN scales only
-// at quantBlockSize 16; the block-32 rejections are in Dialect/Rock/ops_error.mlir.
+// Cases B1 to B9 use E8M0 scales. Cases B10 to B14 are the five legal
+// f8E4M3FN scale pairs, the same as T10 to T14 in scaled_wmma16_assembly.mlir:
+// v_wmma_scale takes E4M3 scales just as v_wmma_scale16 does. The illegal
+// pairs are in Dialect/Rock/ops_error.mlir.
 //
 // The disassembler omits format modifiers at their defaults (FP8 data, E8M0
 // scales), so each pattern lists the full set of non-default formats and ends
@@ -89,6 +91,46 @@
 // RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefixes=CHECK,B9
 
+// Case B10. f8E4M3FN x f4E2M1FN, E8M0 x E4M3 scales.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f8E4M3FN_f4E2M1FN -m 64 -n 64 -k 128 \
+// RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 32 -transB=true \
+// RUN:   -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E4M3FN \
+// RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
+// RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,B10
+
+// Case B11. f8E5M2 x f4E2M1FN, E8M0 x E4M3 scales.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f8E5M2_f4E2M1FN -m 64 -n 64 -k 128 \
+// RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 32 -transB=true \
+// RUN:   -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E4M3FN \
+// RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
+// RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,B11
+
+// Case B12. f4E2M1FN x f8E4M3FN, E4M3 x E8M0 scales.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f4E2M1FN_f8E4M3FN -m 64 -n 64 -k 128 \
+// RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 32 -transB=true \
+// RUN:   -scale_a_dtype f8E4M3FN -scale_b_dtype f8E8M0FNU \
+// RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
+// RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,B12
+
+// Case B13. f4E2M1FN x f8E5M2, E4M3 x E8M0 scales.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f4E2M1FN_f8E5M2 -m 64 -n 64 -k 128 \
+// RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 32 -transB=true \
+// RUN:   -scale_a_dtype f8E4M3FN -scale_b_dtype f8E8M0FNU \
+// RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
+// RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,B13
+
+// Case B14. f4E2M1FN x f4E2M1FN, E4M3 x E4M3 scales.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f4E2M1FN -m 64 -n 64 -k 128 \
+// RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 32 -transB=true \
+// RUN:   -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN \
+// RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
+// RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,B14
+
 // CHECK: .amdgcn_target "amdgpu12.50-amd-amdhsa-unknown-gfx1250"
 // CHECK-NOT: v_wmma
 
@@ -124,6 +166,25 @@
 
 // Case B9. GEMM B (BF8) is the instruction's A, and GEMM A (FP4) its B.
 // B9-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP4{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*$}}
+
+// E4M3 scales (cases B10 to B14). An E4M3 scale is legal only on an FP4
+// operand, and it moves with that operand through the swap. The disassembler
+// prints the data formats, then any MATRIX_SCALE_ROW1, then the scale formats.
+
+// Case B10. GEMM B (FP4, E4M3 scale) is the instruction's A.
+// B10-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_a_fmt:MATRIX_FMT_FP4{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*}} matrix_a_scale_fmt:MATRIX_SCALE_FMT_E4M3{{$}}
+
+// Case B11. As case B10, with GEMM A (BF8, E8M0) as the instruction's B.
+// B11-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_BF8{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*}} matrix_a_scale_fmt:MATRIX_SCALE_FMT_E4M3{{$}}
+
+// Case B12. GEMM A (FP4, E4M3 scale) is the instruction's B.
+// B12-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_b_fmt:MATRIX_FMT_FP4{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*}} matrix_b_scale_fmt:MATRIX_SCALE_FMT_E4M3{{$}}
+
+// Case B13. As case B12, with GEMM B (BF8, E8M0) as the instruction's A.
+// B13-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_a_fmt:MATRIX_FMT_BF8 matrix_b_fmt:MATRIX_FMT_FP4{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*}} matrix_b_scale_fmt:MATRIX_SCALE_FMT_E4M3{{$}}
+
+// Case B14. FP4 data and E4M3 scales on both sides.
+// B14-COUNT-4: v_wmma_scale_f32_16x16x128_f8f6f4 {{.*}}, 0, v{{[0-9]+}}, v{{[0-9]+}} matrix_a_fmt:MATRIX_FMT_FP4 matrix_b_fmt:MATRIX_FMT_FP4{{( matrix_[ab]_scale:MATRIX_SCALE_ROW1)*}} matrix_a_scale_fmt:MATRIX_SCALE_FMT_E4M3 matrix_b_scale_fmt:MATRIX_SCALE_FMT_E4M3{{$}}
 
 // CHECK-NOT: v_wmma
 // CHECK: s_endpgm
