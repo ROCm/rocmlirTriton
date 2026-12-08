@@ -85,6 +85,12 @@ MatrixAccelKind getMatrixAccelKind(StringRef arch,
 /// target-triple prefix and `:feature` suffixes.
 std::tuple<StringRef, unsigned> parseArchString(StringRef arch);
 
+/// Whether `arch` names a chip Rock can target, i.e. one Triton assigns an
+/// ISA family. The other queries here treat an unknown chip as a programming
+/// error, so input from outside the compiler should be checked with this
+/// first.
+bool isKnownArch(StringRef arch);
+
 /// Extract the ISAFamily and chip name from an architecture string. The chip
 /// name is the bare gfx token (e.g. "gfx1100"), with any target-triple prefix
 /// and `:feature` suffixes stripped.
