@@ -11,6 +11,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/Support/DebugStringHelper.h"
 
 #include "gtest/gtest.h"
 
@@ -396,6 +397,14 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   EXPECT_NE(getMatrixAccelKind("gfx950", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
                                e.f8e4m3fn),
             MatrixAccelKind::ScaledMFMA);
+  // gfx1200 has unscaled fp8 WMMA but no scaled WMMA, and an E4M3 scale has
+  // no unscaled lowering.
+  EXPECT_EQ(getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
+                               e.f8e4m3fn),
+            MatrixAccelKind::None);
+  EXPECT_EQ(
+      getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0, e.f8e8m0),
+      MatrixAccelKind::WMMA);
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e5m2, e.f8e5m2, e.f32, e.f32),
             MatrixAccelKind::ScaledWMMA);
   // fp4 uses v_wmma_scale / v_wmma_scale16, including mixed f8/f4.
@@ -452,6 +461,51 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   // Scales with non-F8/F4 types fall back to regular WMMA
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f16, e.f16, e.f32, e.f32),
             MatrixAccelKind::WMMA);
+}
+
+// Every operand x scale pairing on gfx1250, against the scaled WMMA rule:
+// fp8 operands need an E8M0 scale, fp4 operands take E8M0 or E4M3, and
+// fp4 x fp4 needs the same scale format on both sides. i8 is E8M0. f6 is a
+// hardware format Triton does not lower, so it is never legal here.
+TEST(AmdArchDbTest, LegalScaledWmmaTypeComboGrid) {
+  ArchTestEnv e;
+  Type i8 = e.i8;
+  SmallVector<Type> elems = {e.f8e4m3fn, e.f8e5m2, e.f4e2m1fn, e.f6e2m3fn,
+                             e.f16};
+  SmallVector<Type> scales = {e.f8e8m0, i8, e.f8e4m3fn, e.f32};
+  auto isE8M0 = [&](Type t) { return t == e.f8e8m0 || t == i8; };
+  auto isFp8 = [&](Type t) { return t == e.f8e4m3fn || t == e.f8e5m2; };
+  auto isFp4 = [&](Type t) { return t == e.f4e2m1fn; };
+  auto fits = [&](Type elem, Type scale) {
+    if (isFp8(elem))
+      return isE8M0(scale);
+    if (isFp4(elem))
+      return isE8M0(scale) || scale == e.f8e4m3fn;
+    return false;
+  };
+  for (Type a : elems)
+    for (Type sa : scales)
+      for (Type b : elems)
+        for (Type sb : scales) {
+          bool expected = fits(a, sa) && fits(b, sb) &&
+                          !(isFp4(a) && isFp4(b) && isE8M0(sa) != isE8M0(sb));
+          EXPECT_EQ(isLegalScaledWmmaTypeCombo("gfx1250", a, sa, b, sb),
+                    expected)
+              << "A=" << debugString(a) << " scaleA=" << debugString(sa)
+              << " B=" << debugString(b) << " scaleB=" << debugString(sb);
+        }
+  // No pairing is legal on an arch without scaled WMMA, whatever its WMMA
+  // version (none, v1, v2).
+  for (StringRef arch :
+       {"gfx942", "gfx950", "gfx1100", "gfx1170", "gfx1200", "gfx1310"})
+    for (Type a : elems)
+      for (Type sa : scales)
+        for (Type b : elems)
+          for (Type sb : scales)
+            EXPECT_FALSE(isLegalScaledWmmaTypeCombo(arch, a, sa, b, sb))
+                << arch.str() << " A=" << debugString(a)
+                << " scaleA=" << debugString(sa) << " B=" << debugString(b)
+                << " scaleB=" << debugString(sb);
 }
 
 // Tests for getAccelInstrMinKDim
