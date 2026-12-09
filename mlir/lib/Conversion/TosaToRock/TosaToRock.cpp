@@ -1630,6 +1630,14 @@ struct AttentionMatcherValues {
   Value lse;
   Value causalMaskInput;
   Value lastKVIndex;
+  // Select that implements the KV-cache mask when lastKVIndex is peeled while
+  // the KV split is visible (null otherwise).
+  tosa::SelectOp kvMaskSelect;
+  // Causal select marked the same way, when the causal mask is peeled
+  // tentatively with the KV bound (null otherwise).
+  tosa::SelectOp causalMaskSelect;
+  // The KV bound (and causal, if any) is peeled tentatively.
+  bool tentativePeel = false;
   // Number of attention groups (batch x heads, x splitKV for flash decoding)
   // that lastKVIndex and prefixOffset were validated against in match().
   int64_t gemmG = 1;
@@ -2081,6 +2089,8 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     // Clip bounds detected on the last-valid index during KV-cache matching.
     std::optional<int32_t> lastKVClipMin;
     std::optional<int32_t> lastKVClipMax;
+    // The select that implements the KV-cache mask (set with lastKVIndex).
+    tosa::SelectOp lastKVSelect;
     // The last-valid index referenced by the sliding-window mask.
     Value windowLastKVIndex;
     // Clip bounds detected on the sliding-window last-valid-index operand.
@@ -2549,6 +2559,7 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
         if (succeeded(maybeKVCache)) {
           auto kv = maybeKVCache.value();
           result.lastKVIndex = kv.lastKVIndex;
+          result.lastKVSelect = select;
           result.lastKVClipMin = kv.clipMin;
           result.lastKVClipMax = kv.clipMax;
         }
@@ -2609,7 +2620,8 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     Value inputToContinue = select.getInput3();
     AttentionMaskResult result{inputToContinue, nullptr,      nullptr,
                                std::nullopt,    std::nullopt, std::nullopt,
-                               nullptr,         std::nullopt, std::nullopt};
+                               tosa::SelectOp(), nullptr,    std::nullopt,
+                               std::nullopt};
 
     // Analyze the first (outer) select
     analyzeSelectForAttentionMask(select, result, opsToSkip, blockArgSkip);
@@ -3077,6 +3089,40 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     return success();
   }
 
+  // Will DetectFlashDecoding take a visible KV split of size splitKV back out
+  // of the graph? It needs the attention to return the LSE (to merge the
+  // chunks), a power-of-2 splitKV and Q broadcast over splitKV. This is
+  // deliberately conservative: a false "yes" gives wrong results when the
+  // position mask is peeled off, a false "no" only costs performance.
+  bool splitKVWillBeRemoved(Value queries, int64_t splitKV,
+                            bool hasLse) const {
+    return hasLse && rock::isSupportedSplitKV(splitKV) &&
+           succeeded(checkSplitKVBroadcastQ(queries, splitKV));
+  }
+
+  // True if the softmax input still has a KV split: [batch, heads, splitKV,
+  // seq_q, chunk] with splitKV > 1. Whether DetectFlashDecoding removes it is
+  // decided there, not here (see match()).
+  bool hasVisibleSplitKV(Value softmaxInput) const {
+    auto type = dyn_cast<ShapedType>(softmaxInput.getType());
+    return type && type.getRank() == 5 && type.getDimSize(2) > 1;
+  }
+
+  // Q-side prediction of whether DetectFlashDecoding will remove the visible KV
+  // split. Only used for masks that are not marked for DetectFlashDecoding.
+  bool splitWillBeRemoved(Value softmaxInput, Value lse) const {
+    if (!hasVisibleSplitKV(softmaxInput))
+      return false;
+    ElementwiseRegionFinder<tosa::MatMulOp> finder;
+    finder.visit(softmaxInput);
+    FailureOr<tosa::MatMulOp> firstMatMul = finder.getFirstGemmBasedOp();
+    if (failed(firstMatMul))
+      return false;
+    int64_t splitKV = cast<ShapedType>(softmaxInput.getType()).getDimSize(2);
+    return splitKVWillBeRemoved(firstMatMul->getA(), splitKV,
+                                static_cast<bool>(lse));
+  }
+
   FailureOr<Value> sliceTensorGQA(PatternRewriter &rewriter, Value value,
                                   int64_t batch, int64_t numHeads,
                                   int64_t repeat, int64_t splitKV) const {
@@ -3232,8 +3278,7 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     if (shapeK->splitKV != splitKV || shapeV->splitKV != splitKV)
       return defaultValues;
     // GQA + splitKV only if DetectFlashDecoding will fire (see above)
-    if (splitKV > 1 && (!hasLse || !llvm::isPowerOf2_64(splitKV) ||
-                        failed(checkSplitKVBroadcastQ(queries, splitKV)))) {
+    if (splitKV > 1 && !splitKVWillBeRemoved(queries, splitKV, hasLse)) {
       LLVM_DEBUG(llvm::dbgs() << "splitKV=" << splitKV
                               << " but DetectFlashDecoding won't fire, "
                                  "skipping GQA\n");
@@ -3323,15 +3368,57 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     Value kvCacheInput, lastKVIndex, prefixOffset;
     std::optional<int64_t> lookBack;
     std::optional<int32_t> lastKVClipMin, lastKVClipMax;
-    auto maybeMask = getAttentionMask(softmaxInput);
+    //
+    // A visible KV split (softmax input [batch, heads, splitKV, seq_q, chunk])
+    // may or may not be removed by DetectFlashDecoding, and that is not known
+    // here. Peeling a bound is only correct if the split is removed (the kernel
+    // compares a peeled bound with chunk-local indices otherwise). So:
+    //  - the plain KV-cache bound (and a select-based causal mask below it) is
+    //    peeled tentatively: its selects are kept in the body and marked, and
+    //    DetectFlashDecoding removes them if it removes the split, or clears the
+    //    peel if it does not;
+    //  - any other mask (prefix, look-back, clip) is peeled only if the Q-side
+    //    prediction says the split is removed, and otherwise stays elementwise.
+    bool splitVisible = hasVisibleSplitKV(softmaxInput);
+    bool splitRemoved = splitVisible && splitWillBeRemoved(softmaxInput, lse);
+    bool keepMaskElementwise = splitVisible && !splitRemoved;
+    tosa::SelectOp kvMaskSelect, causalMaskSelect;
+    FailureOr<CausalMaskMatch> tentativeCausal = failure();
+    bool tentativePeel = false;
+    FailureOr<AttentionMaskResult> maybeMask = getAttentionMask(softmaxInput);
     if (succeeded(maybeMask)) {
       auto mask = maybeMask.value();
-      kvCacheInput = mask.inputToContinue;
-      lastKVIndex = mask.lastKVIndex;
-      prefixOffset = mask.prefixOffset;
-      lookBack = mask.lookBack;
-      lastKVClipMin = mask.lastKVClipMin;
-      lastKVClipMax = mask.lastKVClipMax;
+      bool plainLastValid = mask.lastKVIndex && mask.lastKVSelect &&
+                            !mask.lookBack && !mask.prefixOffset &&
+                            !mask.lastKVClipMin && !mask.lastKVClipMax;
+      // A causal mask below the KV select can be tentative only if it is
+      // select-based (getCausalFromSelect); the add-based form is not marked.
+      FailureOr<CausalMaskMatch> innerCausal = getCausal(mask.inputToContinue);
+      bool innerCausalSelectBased =
+          succeeded(innerCausal) &&
+          succeeded(getCausalFromSelect(mask.inputToContinue));
+      if (splitVisible && plainLastValid &&
+          (failed(innerCausal) || innerCausalSelectBased)) {
+        // Exact path: peel tentatively; DetectFlashDecoding decides.
+        tentativePeel = true;
+        kvCacheInput = softmaxInput;
+        lastKVIndex = mask.lastKVIndex;
+        kvMaskSelect = mask.lastKVSelect;
+        if (innerCausalSelectBased) {
+          tentativeCausal = innerCausal;
+          causalMaskSelect =
+              getSelectWithNegInf(mask.inputToContinue).value().first;
+        }
+      } else if (keepMaskElementwise) {
+        kvCacheInput = softmaxInput;
+      } else {
+        kvCacheInput = mask.inputToContinue;
+        lastKVIndex = mask.lastKVIndex;
+        prefixOffset = mask.prefixOffset;
+        lookBack = mask.lookBack;
+        lastKVClipMin = mask.lastKVClipMin;
+        lastKVClipMax = mask.lastKVClipMax;
+      }
     } else {
       kvCacheInput = softmaxInput;
     }
@@ -3350,12 +3437,18 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
 
     // Try standard causal detection if not prefix causal. A banded mask comes
     // back with a non-zero lookBack; 0 means the full triangle.
-    auto causal = getCausal(kvCacheInput);
+    FailureOr<CausalMaskMatch> causal = FailureOr<CausalMaskMatch>(failure());
+    if (tentativePeel)
+      causal = tentativeCausal;
+    else if (!keepMaskElementwise)
+      causal = getCausal(kvCacheInput);
     bool isCausal = succeeded(causal) || prefixOffset;
     // Use causal input if standard causal, otherwise use kvCacheInput
-    // (which is also set for prefix causal pattern)
+    // (which is also set for prefix causal pattern). A tentative peel keeps the
+    // whole chain in the body, so the causal select is marked, not skipped.
     Value causalMaskInput =
-        (succeeded(causal) && !prefixOffset) ? causal->scores : kvCacheInput;
+        (succeeded(causal) && !prefixOffset && !tentativePeel) ? causal->scores
+                                                               : kvCacheInput;
 
     OpBuilder b{op};
     ElementwiseRegionFinder<tosa::MatMulOp> preSoftmaxElementwiseFinder;
@@ -3447,6 +3540,9 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     matched.lse = lse;
     matched.causalMaskInput = causalMaskInput;
     matched.lastKVIndex = lastKVIndex;
+    matched.kvMaskSelect = kvMaskSelect;
+    matched.causalMaskSelect = causalMaskSelect;
+    matched.tentativePeel = tentativePeel;
     matched.gemmG = gemmG;
     matched.lookBack = lookBack;
     matched.lastKVClipMin = lastKVClipMin;
@@ -3588,6 +3684,23 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
         /*splitKV=*/rewriter.getI32IntegerAttr(1), lookBackAttr,
         causalLookBackAttr, softmaxTypeAttr,
         /*params0=*/nullptr, /*params1=*/nullptr);
+    // Tag the peeled KV bound and the select that implements the same mask, so
+    // DetectFlashDecoding can keep the bound and drop the select, or drop the
+    // bound and keep the select, depending on whether the split is removed.
+    // The mark has to be set before the body is cloned below.
+    if (matched.tentativePeel) {
+      for (tosa::SelectOp select :
+           {matched.kvMaskSelect, matched.causalMaskSelect}) {
+        if (!select)
+          continue;
+        rewriter.modifyOpInPlace(select, [&] {
+          select->setAttr(rock::kKVMaskSelectAttr, rewriter.getUnitAttr());
+        });
+      }
+      attnOp->setAttr(rock::kTentativeKVPeelAttr, rewriter.getUnitAttr());
+      if (matched.causalMaskSelect)
+        attnOp->setAttr(rock::kTentativeCausalAttr, rewriter.getUnitAttr());
+    }
     Block *preSoftmaxElemwiseBlock = &attnOp.getPreSoftmaxBody().emplaceBlock();
     {
       PatternRewriter::InsertionGuard guard(rewriter);
