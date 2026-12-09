@@ -37,10 +37,11 @@ enum class MatrixAccelKind {
 
 /// Whether this operand and scale combination is legal for scaled WMMA on
 /// `arch`, as Triton's WmmaScaleIntrinsic::supportsScaleTypes decides it for
-/// the arch's WMMA version. Only gfx1250 (WMMA version 3) has scaled WMMA
-/// today (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and block-16
-/// forms of the 16x16x128 f8f6f4 instruction), and both block sizes accept
-/// the same pairs.
+/// the arch's WMMA version. An arch with no scaled WMMA instruction in
+/// Triton's table has no legal pair. Only gfx1250 has one today
+/// (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and block-16 forms of
+/// the 16x16x128 f8f6f4 instruction), and both block sizes accept the same
+/// pairs.
 ///
 /// `scaleA` / `scaleB` element types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the
 /// E8M0 bitcast). fp8 operands need an E8M0 scale; fp4 operands take either,

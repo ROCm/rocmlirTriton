@@ -165,7 +165,8 @@ static bool hasMfmaSupport(Location loc, int mfmaVersion, Type elemA,
 }
 
 /// Check if scaled WMMA is supported for the given types.
-/// gfx1250 (WMMA version 3) scales f8/f4 inputs with the dedicated
+/// gfx1250 (the only arch with entries today) scales f8/f4 inputs with the
+/// dedicated
 /// `v_wmma_scale` (block 32) and `v_wmma_scale16` (block 16) instructions.
 /// Those live in Triton's WmmaScaleIntrinsic table, not in the unscaled
 /// WmmaIntrinsic table (which has no f4 entries). The 16x16x128 f8f6f4
@@ -175,9 +176,9 @@ static bool hasMfmaSupport(Location loc, int mfmaVersion, Type elemA,
 static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
                                  Type elemOut,
                                  std::optional<int64_t> quantBlockSize) {
-  // Scaled WMMA is only available on gfx1250 (wmmaVersion 3)
-  if (wmmaVersion < 3)
-    return false;
+  // Which WMMA versions have scaled instructions at all is the table's call:
+  // a version without entries fails every lookup below.
+  //
   // The f8f6f4 instruction also encodes f6E2M3FN and f6E3M2FN, but Triton's
   // scaled-WMMA lowering rejects FP6, so those types stay off this path.
   if (!WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemA) ||
@@ -209,12 +210,15 @@ bool mlir::rock::isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA,
                                             Type scaleA, Type elemB,
                                             Type scaleB) {
   int wmmaVersion = rock::getWmmaVersion(arch);
-  if (wmmaVersion != 3)
-    return false;
   if (!scaleA || !scaleB)
     return false;
   elemA = getElementTypeOrSelf(elemA);
   elemB = getElementTypeOrSelf(elemB);
+  // An arch without scaled WMMA instructions has no legal pairing.
+  if (!hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
+                            rock::getAccType(elemA, elemB),
+                            /*quantBlockSize=*/std::nullopt))
+    return false;
   return WmmaScaleIntrinsic::supportsScaleTypes(
       wmmaVersion, elemA, getElementTypeOrSelf(scaleA), elemB,
       getElementTypeOrSelf(scaleB));
@@ -250,17 +254,17 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
   bool hasScales =
       static_cast<bool>(scaleAType) || static_cast<bool>(scaleBType);
 
-  // E4M3 scales are the gfx1250 WMMA format. The MFMA path bitcasts every
-  // scale to i8, which the hardware reads as E8M0, so an E4M3 scale must not
-  // be classified as ScaledMFMA. It is ScaledWMMA only on WMMA version 3.
+  // E4M3 scales are a scaled WMMA format. The MFMA path bitcasts every scale
+  // to i8, which the hardware reads as E8M0, so an E4M3 scale must not be
+  // classified as ScaledMFMA. Whether the arch has a scaled WMMA instruction
+  // that takes it is decided below; without one the result is None, since an
+  // E4M3 scale has no unscaled lowering either.
   auto isE4M3Scale = [](Type scaleType) {
     return static_cast<bool>(scaleType) &&
            isa<Float8E4M3FNType>(getElementTypeOrSelf(scaleType));
   };
   bool e4m3Scale = isE4M3Scale(scaleAType) || isE4M3Scale(scaleBType);
   int wmmaVersion = rock::getWmmaVersion(arch);
-  if (e4m3Scale && wmmaVersion != 3)
-    return MatrixAccelKind::None;
 
   // Check MFMA support (CDNA architectures)
   int mfmaVersion = rock::getMfmaVersion(arch);
@@ -282,16 +286,12 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
 
   // Check WMMA support (RDNA architectures)
   if (wmmaVersion > 0) {
-    // Scaled WMMA requires gfx1250 (version 3) and f8E4M3FN / f8E5M2 /
-    // f4E2M1FN, including mixed f8/f4. FP6 is a hardware format on the same
-    // instruction, but Triton does not lower it.
-    bool canUseScaledWmma =
-        hasScales && wmmaVersion >= 3 &&
-        WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemA) &&
-        WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemB);
-
-    if (canUseScaledWmma && hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
-                                                 elemOut, quantBlockSize)) {
+    // Scaled WMMA needs a scaled instruction for these types in Triton's
+    // table: today gfx1250, for f8E4M3FN / f8E5M2 / f4E2M1FN including mixed
+    // f8/f4. FP6 is a hardware format on the same instruction, but Triton
+    // does not lower it.
+    if (hasScales && hasScaledWmmaSupport(wmmaVersion, elemA, elemB, elemOut,
+                                          quantBlockSize)) {
       // Dummy scale types (the arch probe passes f32 or f8E5M2) only mean
       // "scales are present". A real E8M0/E4M3 pair has to be one of the
       // combinations the scale and scale16 instructions accept.
