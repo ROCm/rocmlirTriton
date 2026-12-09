@@ -680,15 +680,6 @@ void RockToTTIRPass::runOnOperation() {
   target.addDynamicallyLegalOp<arith::ExtFOp>(
       [](arith::ExtFOp op) { return !hasFp8ElementType(op.getIn().getType()); });
 
-  // A nested minnumf/maxnumf pair that is allowed to ignore NaNs collapses into
-  // a tt.clampf, which AMD lowers to a single v_med3.
-  target.addDynamicallyLegalOp<arith::MaxNumFOp>([](arith::MaxNumFOp op) {
-    return !matchClampIdiom<arith::MaxNumFOp, arith::MinNumFOp>(op).has_value();
-  });
-  target.addDynamicallyLegalOp<arith::MinNumFOp>([](arith::MinNumFOp op) {
-    return !matchClampIdiom<arith::MinNumFOp, arith::MaxNumFOp>(op).has_value();
-  });
-
   RewritePatternSet patterns(ctx);
   patterns.add<RockBlockwiseReduceOpRewritePattern>(ctx);
   patterns.add<RockLoadPtrOpRewritePattern>(ctx);
@@ -696,11 +687,29 @@ void RockToTTIRPass::runOnOperation() {
   patterns.add<RockStorePtrOpRewritePattern>(ctx);
   patterns.add<ArithTruncFToFpToFpPattern>(ctx);
   patterns.add<ArithExtFToFpToFpPattern>(ctx);
-  patterns.add<MaxOuterClampToClampFPattern, MinOuterClampToClampFPattern>(ctx);
 
   // Apply partial conversion - convert tensor.splat and Rock ops to Triton ops
   if (failed(applyPartialConversion(getOperation(), target,
                                     std::move(patterns)))) {
     return signalPassFailure();
   }
+
+  // A nested minnumf/maxnumf pair that is allowed to ignore NaNs collapses into
+  // a tt.clampf, which AMD lowers to a single v_med3. This runs as a greedy
+  // rewrite after the conversion, not inside it: the pattern erases the inner
+  // op, and in a dialect conversion that erase is deferred, so in a chain such
+  // as max-min-max-min (two clamps in a row) the middle op is still matched as
+  // the inner op of the next pair and erased twice ("dialect conversion
+  // attempted to replace a root operation that has no parent block"). The
+  // greedy driver applies each rewrite immediately. Only the clamp patterns
+  // fire: folding, constant CSE and region simplification stay off.
+  RewritePatternSet clampPatterns(ctx);
+  clampPatterns.add<MaxOuterClampToClampFPattern, MinOuterClampToClampFPattern>(
+      ctx);
+  GreedyRewriteConfig config;
+  config.enableFolding(false);
+  config.enableConstantCSE(false);
+  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Disabled);
+  if (failed(applyPatternsGreedily(funcOp, std::move(clampPatterns), config)))
+    return signalPassFailure();
 }
