@@ -224,11 +224,13 @@ so that AmdArchDb can call them instead of copying them. Replay each on a new
 | Downstream export | Used by |
 |-------------------|---------|
 | `getMfmaVersion(ISAFamily)` / `getWmmaVersion(ISAFamily)` from `AccelerateAMDMatmul.cpp`, declared in `TritonAMDGPUTransforms/MfmaGroup.h` / `WmmaGroup.h` | `rock::getMfmaVersion` / `rock::getWmmaVersion` and the matrix-acceleration probes in `AmdArchDb.cpp` |
-| `WmmaScaleIntrinsic::supportsElemType(Type)` in `WmmaGroup.{h,cpp}`, the operand type check of `ScaledBlockedToScaledWMMAF8F6F4` | `rock::getMatrixAccelKind` (`ScaledWMMA`) |
+| `WmmaScaleIntrinsic::supportsElemType(version, Type)` and `supportsScaleTypes(version, aElem, aScale, bElem, bScale)` in `WmmaGroup.{h,cpp}`, the operand and block-scale type checks of `ScaledBlockedToScaledWMMAF8F6F4` | `rock::getMatrixAccelKind` (`ScaledWMMA`), `rock::isLegalScaledWmmaTypeCombo` |
 
-A further downstream commit sets gfx1310's `TargetFeatures::getSharedMemorySize()`
-to 192 KiB; the family was added upstream without it and fell through to the
-64 KiB default.
+gfx1310's `TargetFeatures::getSharedMemorySize()` still falls through to the
+64 KiB default; it has 192 KiB. A downstream commit to fix that is pending, and
+until it lands the gfx1310 LDS checks in `AmdArchDbTests.cpp` and
+`AmdArchDbGoldenTests.cpp` are disabled (`TODO(gfx1310)`). Re-enable them when
+it does.
 
 ### 5.3.1 Kernel Launch Wrapper (from `driver.c`)
 
@@ -542,7 +544,7 @@ one of four sources:
 | Source | Used for | Functions |
 |--------|----------|-----------|
 | Triton `TargetFeatures` (`Dialect/TritonAMDGPU/IR/TargetFeatures.h`) | The ISA family, and anything that is really "what will Triton emit" | `getArch`, `isKnownArch`, `isCDNA`, `isRDNA`, `getWaveSize`, `getLDSSize`, `supportsTDM`, `supportsMultiCTALaunch`, `getMfmaVersion`, `getWmmaVersion` |
-| Triton intrinsic tables (`MfmaIntrinsic::selectFor`, `WmmaIntrinsic::selectFor`, `WmmaScaleIntrinsic`) | Which matrix instructions exist for given types | `getMatrixAccelKind`, `hasAccel`, `getAccelInstrMinKDim`, `archSupportsAccelFp8`, `archSupportsScaledGemm`, `supports16BitAccumulation` |
+| Triton intrinsic tables (`MfmaIntrinsic::selectFor`, `WmmaIntrinsic::selectFor`, `WmmaScaleIntrinsic`) | Which matrix instructions exist for given types | `getMatrixAccelKind`, `hasAccel`, `getAccelInstrMinKDim`, `archSupportsAccelFp8`, `archSupportsScaledGemm`, `supports16BitAccumulation`, `isLegalScaledWmmaTypeCombo` |
 | LLVM's AMDGPU target parser (`mlir::ROCDL::TargetInfo`, `llvm::AMDGPU::*`) | Per-chip hardware numbers Triton does not model | `getMaxWavesPerEU`, `getVGPRsPerEU`, `getBufferNumRecordsWidth` |
 | Rock's own tables | Everything neither knows about, and Rock/Triton policy | `getMinNumCU`, `getMaxNumChiplets`, `inferNumChiplets`, `getLastLevelCacheSize`, `getMaxNumCTAs`, `getMaxKpack`, `supportsNonPow2KPerBlock`, `preferBf16x3ForF32Dot`, `archSupportsNonKPackedScaledInput`, `tritonLowersTanhToNativeInst` |
 
@@ -568,7 +570,7 @@ For new-family additions (e.g. a hypothetical RDNA5 / CDNA5), use this checklist
 
 | Function | What to check |
 |----------|---------------|
-| `getMatrixAccelKind()` | Does the new arch support MFMA, WMMA, or scaled variants? Update the selection logic (version thresholds, `isF8F6F4`, `WmmaScaleIntrinsic::supportsElemType`). |
+| `getMatrixAccelKind()` | Does the new arch support MFMA, WMMA, or scaled variants? Update the selection logic (version thresholds, `isF8F6F4`). Scaled WMMA follows Triton's `WmmaScaleIntrinsic` table and `supportsElemType` / `supportsScaleTypes`, so a new WMMA version only needs entries there. |
 | `getMfmaVersion()` / `getWmmaVersion()` | Delegate to Triton's exported `getMfmaVersion` / `getWmmaVersion`, which end in `default: return 0`. Make sure the new family gets a version if it has matrix instructions. |
 | `getMaxNumChiplets()` | Add the new `ISAFamily` case; update if the new arch has multi-chiplet GPUs. |
 | `getMinNumCU()` | Add the new `ISAFamily` case with the minimum CU count. |
@@ -1027,7 +1029,7 @@ Use this checklist to track progress:
 - [ ] Preserve `TritonToHsaco.cpp::disableHighDuplicationDeviceLibInlining()` and its call from `translateTritonToHsaco()` (see section 5.2)
 - [ ] Update `TritonToHsaco.cpp` for LLVM function changes (`initializeLLVMTargets`, `createTargetMachine`, `optimizeModule`)
 - [ ] Update `tritonUtils.cpp::mlirTypeToScaleDotElemType()` if changed
-- [ ] Replay the downstream arch-helper exports (`getMfmaVersion` / `getWmmaVersion` in `MfmaGroup.h` / `WmmaGroup.h`, `WmmaScaleIntrinsic::supportsElemType`) and the gfx1310 LDS size on the new `rmt-*` tip, dropping any that are now upstream (see section 5.3)
+- [ ] Replay the downstream arch-helper exports (`getMfmaVersion` / `getWmmaVersion` in `MfmaGroup.h` / `WmmaGroup.h`, `WmmaScaleIntrinsic::supportsElemType` / `supportsScaleTypes`) on the new `rmt-*` tip, dropping any that are now upstream; once the gfx1310 LDS size lands, re-enable its `TODO(gfx1310)` checks (see section 5.3)
 - [ ] Update `AmdArchDb.cpp` if new `ISAFamily` added, and the pybind enum in `mlir/test/common_utils/amd_arch_db/binding.cpp` (see section 5.5)
 - [ ] Run `MLIRRockUnitTests` and review any `AmdArchDbGoldenTest` diff cell by cell before updating the table (see section 5.5)
 - [ ] Diff `TargetFeatures.cpp` and re-check the `isCDNA` / `isRDNA` classification that picks the tuning space (see section 5.5)
