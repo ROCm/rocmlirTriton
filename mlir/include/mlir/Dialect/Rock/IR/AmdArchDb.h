@@ -36,19 +36,17 @@ enum class MatrixAccelKind {
 };
 
 /// Whether this operand and scale combination is legal for scaled WMMA on
-/// `arch`. Only gfx1250 (WMMA version 3) has scaled WMMA today, and the set
-/// below is its set (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and
-/// block-16 forms of the 16x16x128 f8f6f4 instruction).
+/// `arch`, as Triton's WmmaScaleIntrinsic::supportsScaleTypes decides it for
+/// the arch's WMMA version. Only gfx1250 (WMMA version 3) has scaled WMMA
+/// today (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and block-16
+/// forms of the 16x16x128 f8f6f4 instruction), and both block sizes accept
+/// the same pairs.
 ///
-/// Both block sizes accept the same type pairs. `scaleA` / `scaleB` element
-/// types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the E8M0 bitcast):
-/// - E8M0 x E8M0: any mix of f8E4M3FN, f8E5M2, and f4E2M1FN
-/// - f8 x f4: E8M0 on the f8 side and f8E4M3FN on the f4 side
-/// - f4 x f8: f8E4M3FN on the f4 side and E8M0 on the f8 side
-/// - f4 x f4: f8E4M3FN on both sides
-///
-/// The instruction can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does
-/// not lower those encodings, so they are rejected here.
+/// `scaleA` / `scaleB` element types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the
+/// E8M0 bitcast). fp8 operands need an E8M0 scale; fp4 operands take either,
+/// but fp4 x fp4 needs the same scale format on both sides. The instruction
+/// can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does not lower those
+/// encodings, so they are rejected here.
 bool isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA, Type scaleA,
                                 Type elemB, Type scaleB);
 

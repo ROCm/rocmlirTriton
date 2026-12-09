@@ -196,55 +196,28 @@ static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
   return supports(/*isScale16=*/false) || supports(/*isScale16=*/true);
 }
 
-static bool isE8M0ScaleType(Type scaleType) {
-  Type elem = getElementTypeOrSelf(scaleType);
-  return isa<Float8E8M0FNUType>(elem) || elem.isInteger(8);
-}
-
-static bool isE4M3ScaleType(Type scaleType) {
-  return isa<Float8E4M3FNType>(getElementTypeOrSelf(scaleType));
-}
-
+/// Whether `scaleType` is a real block-scale type rather than a stand-in.
+/// The arch probes pass f32 or f8E5M2 only to mean "scales are present".
 static bool isConcreteScaleType(Type scaleType) {
-  return static_cast<bool>(scaleType) &&
-         (isE8M0ScaleType(scaleType) || isE4M3ScaleType(scaleType));
+  if (!scaleType)
+    return false;
+  Type elem = getElementTypeOrSelf(scaleType);
+  return isa<Float8E8M0FNUType, Float8E4M3FNType>(elem) || elem.isInteger(8);
 }
 
 bool mlir::rock::isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA,
                                             Type scaleA, Type elemB,
                                             Type scaleB) {
-  if (rock::getWmmaVersion(arch) != 3)
+  int wmmaVersion = rock::getWmmaVersion(arch);
+  if (wmmaVersion != 3)
     return false;
   if (!scaleA || !scaleB)
     return false;
   elemA = getElementTypeOrSelf(elemA);
   elemB = getElementTypeOrSelf(elemB);
-
-  auto isF8 = [](Type type) {
-    return isa<Float8E4M3FNType, Float8E5M2Type>(type);
-  };
-  auto isF4 = [](Type type) { return isa<Float4E2M1FNType>(type); };
-  const bool aF8 = isF8(elemA);
-  const bool bF8 = isF8(elemB);
-  const bool aF4 = isF4(elemA);
-  const bool bF4 = isF4(elemB);
-  if (!(aF8 || aF4) || !(bF8 || bF4))
-    return false;
-
-  const bool aE8 = isE8M0ScaleType(scaleA);
-  const bool bE8 = isE8M0ScaleType(scaleB);
-  const bool aE4 = isE4M3ScaleType(scaleA);
-  const bool bE4 = isE4M3ScaleType(scaleB);
-  // Block 32 (`v_wmma_scale`) and block 16 (`v_wmma_scale16`) share this set.
-  if (aE8 && bE8)
-    return true;
-  if (aF8 && bF4 && aE8 && bE4)
-    return true;
-  if (aF4 && bF8 && aE4 && bE8)
-    return true;
-  if (aF4 && bF4 && aE4 && bE4)
-    return true;
-  return false;
+  return WmmaScaleIntrinsic::supportsScaleTypes(
+      wmmaVersion, elemA, getElementTypeOrSelf(scaleA), elemB,
+      getElementTypeOrSelf(scaleB));
 }
 
 /// Check if WMMA is supported for the given types on the specified version.
