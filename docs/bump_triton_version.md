@@ -188,13 +188,14 @@ single module for easy updating:
 
 | Triton Function | C++ Location in rocmlirTriton |
 |----------------|-------------------------------|
-| `getMfmaVersion()` | `mlir/lib/Dialect/Rock/utility/tritonUtils.cpp` |
-| `getWmmaVersion()` | `mlir/lib/Dialect/Rock/utility/tritonUtils.cpp` |
 | `mlirTypeToScaledElemType()` | `mlir/lib/Dialect/Rock/utility/tritonUtils.cpp` (as `mlirTypeToScaleDotElemType`, extended with BF16/FP16) |
 
 Header: `mlir/include/mlir/Dialect/Rock/utility/tritonUtils.h`
 
-If there are any new architecture not handled by our rocmlirTriton functions we should see warnings/errors because the switch would not be handling all cases.
+`getMfmaVersion()` / `getWmmaVersion()` and the scaled WMMA operand type check
+used to be replicated here too. They are now exported by downstream commits on
+the ROCm/triton `rmt-*` branch and used directly; see the list of downstream
+exports below.
 
 We also carry a **downstream commit** on the ROCm/triton `rmt-*` branch for
 this file: it adds a `copyDiscardableAttrs()` helper that the
@@ -214,6 +215,20 @@ new `rmt-*`), not an automatic deletion. After a bump, confirm
 `copyDiscardableAttrs` is present in the Triton branch tip used by
 rocmlirTriton and that `accelerate-matmul-preserve-rock-metadata*.mlir` /
 `set-matmul-output-transpose.mlir` still pass.
+
+We also carry **downstream commits that export Triton-internal arch helpers**,
+so that AmdArchDb can call them instead of copying them. Replay each on a new
+`rmt-*` tip until it is upstreamed; dropping one is a build error in
+`AmdArchDb.cpp`, not a silent change:
+
+| Downstream export | Used by |
+|-------------------|---------|
+| `getMfmaVersion(ISAFamily)` / `getWmmaVersion(ISAFamily)` from `AccelerateAMDMatmul.cpp`, declared in `TritonAMDGPUTransforms/MfmaGroup.h` / `WmmaGroup.h` | `rock::getMfmaVersion` / `rock::getWmmaVersion` and the matrix-acceleration probes in `AmdArchDb.cpp` |
+| `WmmaScaleIntrinsic::supportsElemType(Type)` in `WmmaGroup.{h,cpp}`, the operand type check of `ScaledBlockedToScaledWMMAF8F6F4` | `rock::getMatrixAccelKind` (`ScaledWMMA`) |
+
+A further downstream commit sets gfx1310's `TargetFeatures::getSharedMemorySize()`
+to 192 KiB; the family was added upstream without it and fell through to the
+64 KiB default.
 
 ### 5.3.1 Kernel Launch Wrapper (from `driver.c`)
 
@@ -520,11 +535,30 @@ coming back.
 
 ### 5.5 Architecture Database (`AmdArchDb.cpp`)
 
-`mlir/lib/Dialect/Rock/IR/AmdArchDb.cpp` maps AMD GPU architectures to hardware
-capabilities using Triton APIs (`ISAFamily`, `MfmaIntrinsic::selectFor`,
-`WmmaIntrinsic::selectFor`, `TargetInfo`). When architecture support changes
-upstream (new family, removed family, or family rename/reclassification), this
-file needs review.
+`mlir/lib/Dialect/Rock/IR/AmdArchDb.cpp` is the single place Rock asks
+per-architecture questions. Every query takes an arch string and answers from
+one of four sources:
+
+| Source | Used for | Functions |
+|--------|----------|-----------|
+| Triton `TargetFeatures` (`Dialect/TritonAMDGPU/IR/TargetFeatures.h`) | The ISA family, and anything that is really "what will Triton emit" | `getArch`, `isKnownArch`, `isCDNA`, `isRDNA`, `getWaveSize`, `getLDSSize`, `supportsTDM`, `supportsMultiCTALaunch`, `getMfmaVersion`, `getWmmaVersion` |
+| Triton intrinsic tables (`MfmaIntrinsic::selectFor`, `WmmaIntrinsic::selectFor`, `WmmaScaleIntrinsic`) | Which matrix instructions exist for given types | `getMatrixAccelKind`, `hasAccel`, `getAccelInstrMinKDim`, `archSupportsAccelFp8`, `archSupportsScaledGemm`, `supports16BitAccumulation` |
+| LLVM's AMDGPU target parser (`mlir::ROCDL::TargetInfo`, `llvm::AMDGPU::*`) | Per-chip hardware numbers Triton does not model | `getMaxWavesPerEU`, `getVGPRsPerEU`, `getBufferNumRecordsWidth` |
+| Rock's own tables | Everything neither knows about, and Rock/Triton policy | `getMinNumCU`, `getMaxNumChiplets`, `inferNumChiplets`, `getLastLevelCacheSize`, `getMaxNumCTAs`, `getMaxKpack`, `supportsNonPow2KPerBlock`, `preferBf16x3ForF32Dot`, `archSupportsNonKPackedScaledInput`, `tritonLowersTanhToNativeInst` |
+
+Prefer Triton when the question is whether Triton will do something, even if
+LLVM gives a different answer: the two disagree on purpose in places (LLVM
+gives gfx13 `v_tanh_f32` and clusters, and gfx1250-strict multicast, none of
+which Triton uses). Use LLVM only for numbers Triton has no opinion on, pinned
+to Triton's wave size where the answer depends on it.
+
+The golden table in `mlir/unittests/Dialect/Rock/AmdArchDbGoldenTests.cpp`
+pins every arch-only query for every supported chip. A Triton or LLVM bump that
+moves a value fails there with the chip and column named; update the cell only
+once the new value is understood.
+
+When architecture support changes upstream (new family, removed family, or
+family rename/reclassification), this file needs review.
 
 In particular, if upstream removes unsupported families/targets (e.g. `GCN5_1`,
 `CDNA1`) or renames/reclassifies one (e.g. `GFX1250` -> `CDNA5`), make the same
@@ -534,17 +568,15 @@ For new-family additions (e.g. a hypothetical RDNA5 / CDNA5), use this checklist
 
 | Function | What to check |
 |----------|---------------|
-| `getMatrixAccelKind()` | Does the new arch support MFMA, WMMA, or scaled variants? Update the selection logic (version thresholds, `isF8F6F4`, `isScaledWmmaType`). |
-| `getMaxNumChiplets()` | Update if the new arch has multi-chiplet GPUs. |
+| `getMatrixAccelKind()` | Does the new arch support MFMA, WMMA, or scaled variants? Update the selection logic (version thresholds, `isF8F6F4`, `WmmaScaleIntrinsic::supportsElemType`). |
+| `getMfmaVersion()` / `getWmmaVersion()` | Delegate to Triton's exported `getMfmaVersion` / `getWmmaVersion`, which end in `default: return 0`. Make sure the new family gets a version if it has matrix instructions. |
+| `getMaxNumChiplets()` | Add the new `ISAFamily` case; update if the new arch has multi-chiplet GPUs. |
 | `getMinNumCU()` | Add the new `ISAFamily` case with the minimum CU count. |
-| `getMaxWavesPerEU()` | Add the new `ISAFamily` case with the correct occupancy limit. |
-| `getWaveSize()` / `getLDSSize()` | These delegate to `TargetInfo`, so they should work automatically if Triton adds the arch. Verify. |
-| `supportsTDM()` | Delegates to `TargetInfo`. Verify it returns the correct value for the new arch. |
+| `getMaxWavesPerEU()` / `getVGPRsPerEU()` / `getBufferNumRecordsWidth()` | Come from LLVM; they fail loudly if LLVM does not know the chip. Verify the values once the LLVM bump that adds the chip lands. |
+| `getWaveSize()` / `getLDSSize()` / `supportsTDM()` / `supportsMultiCTALaunch()` | Delegate to `TargetFeatures`, so they should work automatically if Triton adds the arch. Verify, in particular that `getSharedMemorySize()` has a case for the family rather than its 64 KiB default. |
 | `isCDNA()` / `isRDNA()` | Delegate to `triton::amdgpu::isCDNA` / `isRDNA`, and `isCDNA()` picks the tuning space. Re-check the classification on every bump: a family moving between the two switches resizes the space with no build error. |
 | `tritonLowersTanhToNativeInst()` | Not a hardware property but a mirror of a Triton guard; see section 5.4.2 before adding the new family to either arm of the switch. |
 
-Also check that `tritonUtils.cpp::getMfmaVersion()` and
-`tritonUtils.cpp::getWmmaVersion()` handle the new `ISAFamily` / chip string.
 Additionally, `mlir/test/common_utils/amd_arch_db/binding.cpp` will need to have
 its `py::enum_<ISAFamily>(...).value(...)` enum updated as well. That module is
 also how the performance scripts reach `AmdArchDb.cpp`, so a new `rock` arch
@@ -561,13 +593,13 @@ an already-listed family are covered automatically by the lookup-time fallback
 (see `LdsBlacklist.cpp`), so they do not need a new entry. After editing the
 list, regenerate the `.inc` (Step 11).
 
-**How to detect needed changes:** Triton uses exhaustive `switch` statements over
-`ISAFamily`, and so do most of ours, so a new variant is usually a build error in
-`AmdArchDb.cpp` rather than a silent fallback. Two functions still end in
-`default:` and will quietly bucket a new family: `getMaxNumChiplets()` (falls back
-to 1 chiplet) and `getMaxWavesPerEU()` (falls back to 1 wave, which would
-drastically misreport occupancy). Check those two by hand on every bump, and
-prefer making a switch exhaustive over adding a `default:` when editing. The
+**How to detect needed changes:** every `switch` over `ISAFamily` in
+`AmdArchDb.cpp` is exhaustive, so a new variant is a build error there rather
+than a silent fallback; keep it that way and do not add a `default:` when
+editing. Triton's own helpers are not all exhaustive (`getMfmaVersion`,
+`getWmmaVersion`, `getSharedMemorySize` and several `TargetFeatures` gates end
+in `default:`), so a new family silently gets their fallback; the golden table
+is what catches that. The
 `ISAFamily` enum is defined in `TargetFeatures.h` (it moved out of the
 now-removed `TritonAMDGPUToLLVM/TargetUtils.h`); diff it for new entries, along
 with the `.cpp` that holds the `isCDNA` / `isRDNA` switch bodies (a
@@ -601,6 +633,10 @@ if (rock::supportsTDM(arch))
 ```
 
 If there is no `rock` equivalent function to check that hardware feature, then implement a new function in `AmdArchDb.cpp` and use it.
+
+AmdArchDb queries treat a chip Triton does not know as a programming error.
+Where an arch string comes from outside the compiler (C API, command line),
+check it with `rock::isKnownArch` first.
 
 The same rule holds for the performance scripts under
 `mlir/utils/performance/`: classify an arch with the `amd_arch_db` pybind
@@ -990,10 +1026,10 @@ Use this checklist to track progress:
 - [ ] Keep LLVM IR verification in `TritonToHsaco.cpp` gated on `kVerifyLLVMIR` (upstream verifies unconditionally in `to_module()` and in the codegen pass manager; see section 5.2)
 - [ ] Preserve `TritonToHsaco.cpp::disableHighDuplicationDeviceLibInlining()` and its call from `translateTritonToHsaco()` (see section 5.2)
 - [ ] Update `TritonToHsaco.cpp` for LLVM function changes (`initializeLLVMTargets`, `createTargetMachine`, `optimizeModule`)
-- [ ] Update `tritonUtils.cpp::getMfmaVersion()` if changed
-- [ ] Update `tritonUtils.cpp::getWmmaVersion()` if changed
 - [ ] Update `tritonUtils.cpp::mlirTypeToScaleDotElemType()` if changed
-- [ ] Update `AmdArchDb.cpp` if new `ISAFamily` added, including the two switches that still fall through a `default:` (`getMaxNumChiplets`, `getMaxWavesPerEU`) and the pybind enum in `mlir/test/common_utils/amd_arch_db/binding.cpp` (see section 5.5)
+- [ ] Replay the downstream arch-helper exports (`getMfmaVersion` / `getWmmaVersion` in `MfmaGroup.h` / `WmmaGroup.h`, `WmmaScaleIntrinsic::supportsElemType`) and the gfx1310 LDS size on the new `rmt-*` tip, dropping any that are now upstream (see section 5.3)
+- [ ] Update `AmdArchDb.cpp` if new `ISAFamily` added, and the pybind enum in `mlir/test/common_utils/amd_arch_db/binding.cpp` (see section 5.5)
+- [ ] Run `MLIRRockUnitTests` and review any `AmdArchDbGoldenTest` diff cell by cell before updating the table (see section 5.5)
 - [ ] Diff `TargetFeatures.cpp` and re-check the `isCDNA` / `isRDNA` classification that picks the tuning space (see section 5.5)
 - [ ] Add a representative chip to `DEFAULT_ARCHES` in `generateLDSBlacklist.py` if a new ISA family was added (see section 5.5)
 - [ ] Mirror new or dropped `knobs.amd.*` switches, re-check `HIPOptions.schedule_hint` (upstream reused the name for the opt-in MFMA scheduler), and if the perfConfig gained or lost a field, keep configs saved against the old schema readable (see sections 8.1 and 8.2)
@@ -1060,6 +1096,7 @@ those as paths inside your external repo checkouts: `$TRITON_REPO` /
 | HSACO translation | `mlir/lib/Translation/TritonToHsaco/TritonToHsaco.cpp` |
 | Architecture database | `mlir/lib/Dialect/Rock/IR/AmdArchDb.cpp` |
 | Triton utility replicas | `mlir/lib/Dialect/Rock/utility/tritonUtils.cpp` |
+| Per-chip snapshot of every AmdArchDb query | `mlir/unittests/Dialect/Rock/AmdArchDbGoldenTests.cpp` |
 | Mirrored `CacheModifier` enum | `mlir/include/mlir/Dialect/Rock/IR/RockAttrDefs.td` |
 | perfConfig field list / schema | `mlir/include/mlir/Dialect/Rock/IR/RockAttrDefs.td` |
 | perfConfig parser | `mlir/lib/Dialect/Rock/IR/RockDialect.cpp` |
