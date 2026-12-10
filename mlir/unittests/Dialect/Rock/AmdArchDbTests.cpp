@@ -729,6 +729,21 @@ TEST(AmdArchDbTest, ArchSupportsScaledGemmWithTriple) {
   EXPECT_FALSE(archSupportsScaledGemm("amdgcn-amd-amdhsa:gfx942"));
 }
 
+// --- archSupportsE4M3BlockScales ---
+//
+// Only gfx1250 scaled WMMA takes f8E4M3FN scales. gfx950 has scaled MFMA, but
+// it reads every scale as E8M0.
+
+TEST(AmdArchDbTest, ArchSupportsE4M3BlockScales) {
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx942"));  // CDNA3
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx950"));  // CDNA4 (E8M0 only)
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx1100")); // RDNA3
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx1201")); // RDNA4 (no ScaledWMMA)
+  EXPECT_TRUE(archSupportsE4M3BlockScales("gfx1250"));  // GFX1250 (ScaledWMMA)
+  EXPECT_TRUE(archSupportsE4M3BlockScales("amdgcn-amd-amdhsa:gfx1250"));
+  EXPECT_FALSE(archSupportsE4M3BlockScales("amdgcn-amd-amdhsa:gfx950"));
+}
+
 // --- archSupportsNonKPackedScaledInput ---
 //
 // Only CDNA4 (gfx950) can lower a scaled fp4 dot whose operand is packed along

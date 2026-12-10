@@ -155,6 +155,12 @@ bool archSupportsAccelFp8(StringRef arch);
 /// MFMA on CDNA4 / gfx950, scaled WMMA on GFX1250).
 bool archSupportsScaledGemm(StringRef arch);
 
+/// Whether this architecture accepts `f8E4M3FN` block scales. Only gfx1250
+/// (WMMA version 3) does: both `v_wmma_scale` (block 32) and `v_wmma_scale16`
+/// (block 16) have a scale-format field. Scaled MFMA (gfx950) reads every
+/// scale as E8M0, and other architectures have no scaled matrix instruction.
+bool archSupportsE4M3BlockScales(StringRef arch);
+
 /// Whether this architecture can lower a scaled GEMM whose sub-byte (fp4)
 /// operand is packed along the non-K (M/N) dimension rather than K.
 bool archSupportsNonKPackedScaledInput(StringRef arch);
