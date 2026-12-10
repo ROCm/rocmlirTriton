@@ -829,6 +829,57 @@ func.func @gemm_e4m3_scale_both_sides_of_f8_f4_block_32(%a: tensor<64x128xf8E4M3
   func.return
 }
 
+// Only gfx1250 takes f8E4M3FN scales. These cases use fp4 x fp4 with E4M3 on
+// both sides at block 32, a pair that is legal on gfx1250, so the arch alone
+// causes the error. The arch check runs before the block-size and type-pair
+// rules, so the message names the arch rather than a type rule.
+
+// gfx950 has scaled MFMA, but it reads every scale as E8M0.
+func.func @gemm_e4m3_scale_gfx950(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx950"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx950}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// gfx1201 has WMMA but no scaled WMMA.
+func.func @gemm_e4m3_scale_gfx1201(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1201"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx1201}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// gfx942 has no scaled matrix instruction.
+func.func @gemm_e4m3_scale_gfx942(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx942"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx942}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// The arch check comes before the block-size rule: on gfx950, block 8 still
+// reports the arch.
+func.func @blockwise_gemm_e4m3_scale_gfx950_block_8(
+    %a: tensor<64x64xf4E2M1FN>, %b: tensor<64x64xf4E2M1FN>,
+    %scaleA: tensor<64x8xf8E4M3FN>, %scaleB: tensor<64x8xf8E4M3FN>,
+    %c: tensor<64x64xf32>) -> tensor<64x64xf32>
+    attributes {rock.kernel, rock.arch = "gfx950"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx950}}
+  %0 = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
+    {quantBlockSize = 8 : i64}
+    : tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
+      tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
+      tensor<64x64xf32> -> tensor<64x64xf32>
+  return %0 : tensor<64x64xf32>
+}
+
 // E4M3 scales need block 16 or 32: no other block size has a scaled WMMA
 // instruction. fp4 x fp4 with E4M3 on both sides is a legal pair, so the
 // block size alone causes the error.

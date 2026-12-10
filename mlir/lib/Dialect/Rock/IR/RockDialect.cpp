@@ -134,15 +134,22 @@ static bool isE4M3ScaleValue(Value scale) {
   return scale && isa<Float8E4M3FNType>(getElementTypeOrSelf(scale.getType()));
 }
 
-// f8E4M3FN is the gfx1250 WMMA scale. Both forms of the 16x16x128 f8f6f4
-// instruction take it: v_wmma_scale16 (block 16) and v_wmma_scale (block 32).
-// No other block size has a scaled WMMA instruction, and TTIR accepts only 16
-// or 32. E8M0 scales are not checked here.
-static LogicalResult
-verifyE4M3ScaleBlockSize(Operation *op, Value scaleA, Value scaleB,
-                         std::optional<int64_t> blockSize) {
+// f8E4M3FN is the gfx1250 WMMA scale. Check, in order, that the arch takes
+// E4M3 scales at all, and that the block size is 16 (v_wmma_scale16) or 32
+// (v_wmma_scale). No other block size has a scaled WMMA instruction, and TTIR
+// accepts only 16 or 32. The arch check is skipped when there is no
+// rock.arch. The type-pair rule (verifyE4M3ScaledWmmaCombo) runs after this,
+// so it only sees archs that take E4M3. E8M0 scales are not checked here.
+static LogicalResult verifyE4M3ScaleSupport(Operation *op, Value scaleA,
+                                            Value scaleB,
+                                            std::optional<int64_t> blockSize) {
   if (!isE4M3ScaleValue(scaleA) && !isE4M3ScaleValue(scaleB))
     return success();
+  FailureOr<StringAttr> arch = rock::getArch(op);
+  if (succeeded(arch) && !archSupportsE4M3BlockScales(arch->getValue()))
+    return op->emitOpError()
+           << "f8E4M3FN scales require gfx1250 scaled WMMA; not supported on "
+           << arch->getValue();
   if (blockSize == 16 || blockSize == 32)
     return success();
   return op->emitOpError("f8E4M3FN scales require quantBlockSize 16 or 32");
@@ -1435,10 +1442,11 @@ LogicalResult GemmOp::verify() {
       failed(verifyScale(getScaleB(), /*isA=*/false)))
     return failure();
 
-  // E4M3 scales need block 16 or 32. A mixed E8M0/E4M3 pair is legal only for
-  // mixed fp8/fp4, checked below. E8M0 graphs are unchanged.
-  if (failed(verifyE4M3ScaleBlockSize(getOperation(), getScaleA(), getScaleB(),
-                                      getQuantBlockSize())))
+  // E4M3 scales need a gfx1250 arch and block 16 or 32. A mixed E8M0/E4M3
+  // pair is legal only for mixed fp8/fp4, checked below. E8M0 graphs are
+  // unchanged.
+  if (failed(verifyE4M3ScaleSupport(getOperation(), getScaleA(), getScaleB(),
+                                    getQuantBlockSize())))
     return failure();
 
   if (hasScaleA &&
@@ -1536,10 +1544,11 @@ LogicalResult GridwiseGemmOp::verify() {
                           /*isA=*/false))) {
     return failure();
   }
-  // Same rules as GemmOp: E4M3 scales need block 16 or 32, and a mixed
-  // E8M0/E4M3 pair is legal only for the fp8/fp4 combinations checked below.
-  if (failed(verifyE4M3ScaleBlockSize(getOperation(), scaleA, scaleB,
-                                      getQuantBlockSize())))
+  // Same rules as GemmOp: E4M3 scales need a gfx1250 arch and block 16 or 32,
+  // and a mixed E8M0/E4M3 pair is legal only for the fp8/fp4 combinations
+  // checked below.
+  if (failed(verifyE4M3ScaleSupport(getOperation(), scaleA, scaleB,
+                                    getQuantBlockSize())))
     return failure();
   if (hasScaleA && failed(verifyE4M3ScaledWmmaCombo(
                        getOperation(), getA().getType().getElementType(),
@@ -1716,10 +1725,10 @@ LogicalResult BlockwiseGemmOp::verify() {
     return emitOpError(
         "scaleA and scaleB must both be present or both be null.");
 
-  // Same rules as GemmOp: E4M3 scales need block 16 or 32. i8 remains the
-  // E8M0 bitcast and is not checked here.
-  if (failed(verifyE4M3ScaleBlockSize(getOperation(), getMatrixScaleA(),
-                                      getMatrixScaleB(), getQuantBlockSize())))
+  // Same rules as GemmOp: E4M3 scales need a gfx1250 arch and block 16 or 32.
+  // i8 remains the E8M0 bitcast and is not checked here.
+  if (failed(verifyE4M3ScaleSupport(getOperation(), getMatrixScaleA(),
+                                    getMatrixScaleB(), getQuantBlockSize())))
     return failure();
 
   if (hasScaleA) {
