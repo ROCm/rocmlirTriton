@@ -133,8 +133,11 @@ func.func @mlir_attention_gqa_splitkv(%arg0: tensor<24xf16>, %arg1: tensor<64xf1
 // CHECK-NOT: "repeat"
 // CHECK: rock.attention{
 // CHECK-NEXT: qk = %{{.*}} * %{{.*}} : tensor<8x1x4xf16>, tensor<8x4x4xf16>
-// CHECK-NOT: lastValidKVIndex
-// CHECK: tosa.select
+// The KV bound is peeled tentatively and its select is kept (marked) in the body.
+// rock-detect-flash-decoding drops the bound again because it can't remove this
+// split (see Conversion/DetectFlashDecoding/tentative-kv-peel-fallback.mlir).
+// CHECK: lastValidKVIndex
+// CHECK: tosa.select {{.*}}rock.kv_mask_select
 // CHECK: softmax(qk) * %{{.*}} : tensor<8x4x4xf16>
 // CHECK: numHeadsKV = 1 : i32, numHeadsQ = 1 : i32
 func.func @mlir_attention_gqa_splitkv_no_lse(%arg0: tensor<24xf16>, %arg1: tensor<64xf16>, %arg2: tensor<64xf16>, %arg3: tensor<1xi32>) -> tensor<32xf16> attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel = "mixr", rock.num_cu = 304 : i64} {
@@ -240,8 +243,11 @@ func.func @mlir_attention_gqa_splitkv_no_lse(%arg0: tensor<24xf16>, %arg1: tenso
 // CHECK-NOT: "repeat"
 // CHECK: rock.attention{
 // CHECK-NEXT: qk = %{{.*}} * %{{.*}} : tensor<8x1x4xf16>, tensor<8x4x4xf16>
-// CHECK-NOT: lastValidKVIndex
-// CHECK: tosa.select
+// The KV bound is peeled tentatively and its select is kept (marked) in the body.
+// rock-detect-flash-decoding drops the bound again because it can't remove this
+// split (see Conversion/DetectFlashDecoding/tentative-kv-peel-fallback.mlir).
+// CHECK: lastValidKVIndex
+// CHECK: tosa.select {{.*}}rock.kv_mask_select
 // CHECK: numHeadsKV = 1 : i32, numHeadsQ = 1 : i32
 func.func @mlir_attention_gqa_splitkv_q_not_broadcast(%arg0: tensor<24xf16>, %arg1: tensor<64xf16>, %arg2: tensor<64xf16>, %arg3: tensor<1xi32>) -> (tensor<32xf16>, tensor<8xf32>) attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel = "mixr", rock.num_cu = 304 : i64} {
   %0 = tosa.const_shape  values(dense<[1, 6, 1, 4]> : tensor<4xindex>) : () -> !tosa.shape<4>
@@ -349,8 +355,11 @@ func.func @mlir_attention_gqa_splitkv_q_not_broadcast(%arg0: tensor<24xf16>, %ar
 // CHECK-NOT: "repeat"
 // CHECK: rock.attention{
 // CHECK-NEXT: qk = %{{.*}} * %{{.*}} : tensor<8x1x4xf16>, tensor<8x4x4xf16>
-// CHECK-NOT: lastValidKVIndex
-// CHECK: tosa.select
+// The KV bound is peeled tentatively and its select is kept (marked) in the body.
+// rock-detect-flash-decoding drops the bound again because it can't remove this
+// split (see Conversion/DetectFlashDecoding/tentative-kv-peel-fallback.mlir).
+// CHECK: lastValidKVIndex
+// CHECK: tosa.select {{.*}}rock.kv_mask_select
 // CHECK: numHeadsKV = 1 : i32, numHeadsQ = 1 : i32
 func.func @mlir_attention_gqa_splitkv_q_scaled(%arg0: tensor<24xf16>, %arg1: tensor<64xf16>, %arg2: tensor<64xf16>, %arg3: tensor<1xi32>) -> (tensor<32xf16>, tensor<8xf32>) attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel = "mixr", rock.num_cu = 304 : i64} {
   %0 = tosa.const_shape  values(dense<[1, 6, 1, 4]> : tensor<4xindex>) : () -> !tosa.shape<4>
@@ -458,8 +467,11 @@ func.func @mlir_attention_gqa_splitkv_q_scaled(%arg0: tensor<24xf16>, %arg1: ten
 // CHECK-NOT: "repeat"
 // CHECK: rock.attention{
 // CHECK-NEXT: qk = %{{.*}} * %{{.*}} : tensor<12x1x4xf16>, tensor<12x4x4xf16>
-// CHECK-NOT: lastValidKVIndex
-// CHECK: tosa.select
+// The KV bound is peeled tentatively and its select is kept (marked) in the body.
+// rock-detect-flash-decoding drops the bound again because it can't remove this
+// split (see Conversion/DetectFlashDecoding/tentative-kv-peel-fallback.mlir).
+// CHECK: lastValidKVIndex
+// CHECK: tosa.select {{.*}}rock.kv_mask_select
 // CHECK: numHeadsKV = 1 : i32, numHeadsQ = 1 : i32
 func.func @mlir_attention_gqa_splitkv_non_pow2(%arg0: tensor<24xf16>, %arg1: tensor<96xf16>, %arg2: tensor<96xf16>, %arg3: tensor<1xi32>) -> (tensor<48xf16>, tensor<12xf32>) attributes {rock.arch = "##TOKEN_ARCH##", rock.kernel = "mixr", rock.num_cu = 304 : i64} {
   %0 = tosa.const_shape  values(dense<[1, 6, 1, 4]> : tensor<4xindex>) : () -> !tosa.shape<4>

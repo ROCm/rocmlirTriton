@@ -416,9 +416,12 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
     UnitAttr causalAttr = tentativeCausal ? UnitAttr() : op.getCausalAttr();
     IntegerAttr causalLookBackAttr =
         tentativeCausal ? IntegerAttr() : op.getCausalLookBackAttr();
+    // The LSE result is optional: without it (no LSE, so no way to merge
+    // chunks) the new op must not have one either.
+    Type lseType = op.getLse() ? op.getLse().getType() : Type{};
     auto newOp = rock::AttentionOp::create(
-        rewriter, op->getLoc(), op.getResult().getType(),
-        op.getLse().getType(), op.getQueries(), op.getKeys(), op.getValues(),
+        rewriter, op->getLoc(), op.getResult().getType(), lseType,
+        op.getQueries(), op.getKeys(), op.getValues(),
         op.getPreSoftmaxElemWiseInputs(), /*lastValidKVIndex=*/Value(),
         op.getPrefixOffset(), op.getNumHeadsQAttr(), op.getNumHeadsKVAttr(),
         op.getQTransposedAttr(), op.getKTransposedAttr(),
@@ -447,9 +450,10 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
     if (op.getSplitKV() != 1)
       return failure();
 
-    // Flash decoding requires LSE for correctness
-    std::optional<Value> lse = op.getLse();
-    if (!lse.has_value())
+    // Flash decoding requires LSE for correctness. getLse() returns a null
+    // value when the op has no LSE result (it is not an std::optional), so test
+    // the value itself.
+    if (!op.getLse())
       return failure();
 
     // Flash decoding detection only supports non-transposed inputs
