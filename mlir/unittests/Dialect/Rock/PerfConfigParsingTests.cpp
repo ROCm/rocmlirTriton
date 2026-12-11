@@ -75,14 +75,30 @@ std::string perfConfigNamed(StringRef prefix, ArrayRef<StringRef> keys,
   return out;
 }
 
-std::string gemmNamed(std::array<int64_t, 19> f) {
+// `f` holds every field up to and including `useBf16x3ForF32`; the knobs added
+// after that (`useCuMode`) are left at the sentinel, so these stay usable for
+// tests that do not care about them. `gemmNamedWithCuMode` and
+// `attnNamedWithCuMode` set it.
+std::string gemmNamedWithCuMode(std::array<int64_t, 19> f, int64_t useCuMode) {
+  SmallVector<int64_t> values(f.begin(), f.end());
+  values.push_back(useCuMode);
   return perfConfigNamed(GemmParamsAttr::getPerfConfigPrefix(),
-                         GemmParamsAttr::getPerfConfigKeys(), f);
+                         GemmParamsAttr::getPerfConfigKeys(), values);
+}
+
+std::string gemmNamed(std::array<int64_t, 19> f) {
+  return gemmNamedWithCuMode(f, kKnobDefault);
+}
+
+std::string attnNamedWithCuMode(std::array<int64_t, 20> f, int64_t useCuMode) {
+  SmallVector<int64_t> values(f.begin(), f.end());
+  values.push_back(useCuMode);
+  return perfConfigNamed(GemmGemmParamsAttr::getPerfConfigPrefix(),
+                         GemmGemmParamsAttr::getPerfConfigKeys(), values);
 }
 
 std::string attnNamed(std::array<int64_t, 20> f) {
-  return perfConfigNamed(GemmGemmParamsAttr::getPerfConfigPrefix(),
-                         GemmGemmParamsAttr::getPerfConfigKeys(), f);
+  return attnNamedWithCuMode(f, kKnobDefault);
 }
 
 // `llvm::join` only handles strings, and gmock's container matchers aren't
@@ -797,10 +813,10 @@ TEST(PerfConfigParsingTest, GemmParamsNamedSchemaIsPinned) {
             "matrixInstrNonkdim,splitKFactor,numStages,wavesPerEU,"
             "gridGroupSize,useAsyncCopy,useBlockPingpong,useInThreadTranspose,"
             "useBufferOps,useBufferAtomics,useReductionLayout,"
-            "useOptimizeEpilogue,useBf16x3ForF32");
+            "useOptimizeEpilogue,useBf16x3ForF32,useCuMode");
   // The value each field takes when a config string omits it.
   EXPECT_EQ(joinInts(GemmParamsAttr::getPerfConfigDefaults()),
-            "32,32,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1");
+            "32,32,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1");
 }
 
 TEST(PerfConfigParsingTest, GemmParamsNamedRoundTrip) {
@@ -930,6 +946,54 @@ TEST(PerfConfigParsingTest, GemmParamsPositionalDefaultsBf16x3) {
   EXPECT_EQ(attr.getUseBf16x3ForF32(), kKnobDefault);
 }
 
+TEST(PerfConfigParsingTest, GemmParamsNamedReadsCuMode) {
+  PerfConfigTestEnv e;
+  auto attr = GemmParamsAttr::get(e.str("gemm:useCuMode=1"));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), 1);
+  EXPECT_TRUE(GemmParamsAttr::get(e.str("gemm:useCuMode=0")));
+  EXPECT_EQ(GemmParamsAttr::get(e.str("gemm:")).getUseCuMode(), kKnobDefault);
+}
+
+TEST(PerfConfigParsingTest, GemmParamsNamedRejectsBadCuMode) {
+  PerfConfigTestEnv e;
+  EXPECT_FALSE(GemmParamsAttr::get(e.str("gemm:useCuMode=2")));
+}
+
+TEST(PerfConfigParsingTest, GemmParamsNamedCuModeRoundTrip) {
+  PerfConfigTestEnv e;
+  std::string original = gemmNamedWithCuMode(
+      {128, 128, 16, 1, 1, 4, 32, 1, 2, 0, 1, -1, -1, -1, -1, -1, -1, -1, -1},
+      1);
+  auto attr = GemmParamsAttr::get(e.str(original));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), 1);
+  EXPECT_EQ(attr.getPerfConfigAttr().strref(), original);
+}
+
+// A config string written before `useCuMode` existed has no such key, and must
+// keep meaning what it meant: the compiler's default mode.
+TEST(PerfConfigParsingTest, GemmParamsWithoutCuModeKeyKeepsDefaultMode) {
+  PerfConfigTestEnv e;
+  auto attr = GemmParamsAttr::get(
+      e.str("gemm:mPerBlock=128,nPerBlock=128,kPerBlock=16,kpack=1,numCTAs=1,"
+            "numWaves=4,matrixInstrNonkdim=32,splitKFactor=1,numStages=2,"
+            "wavesPerEU=0,gridGroupSize=1,useAsyncCopy=-1,useBlockPingpong=-1,"
+            "useInThreadTranspose=-1,useBufferOps=-1,useBufferAtomics=-1,"
+            "useReductionLayout=-1,useOptimizeEpilogue=-1,useBf16x3ForF32=-1"));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), kKnobDefault);
+}
+
+// The positional form is frozen at v6, so no positional string can carry
+// `useCuMode`.
+TEST(PerfConfigParsingTest, GemmParamsPositionalDefaultsCuMode) {
+  PerfConfigTestEnv e;
+  auto attr = GemmParamsAttr::get(
+      e.str("gemm:v5:128,128,16,1,1,4,32,1,2,0,1,-1,-1,-1,-1,-1,-1,1"));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), kKnobDefault);
+}
 // --- GemmGemmParamsAttr: named schema (canonical `attn:key=value,...`) ---
 
 // See `GemmParamsNamedSchemaIsPinned`. The attention schema additionally
@@ -942,9 +1006,9 @@ TEST(PerfConfigParsingTest, GemmGemmParamsNamedSchemaIsPinned) {
             "numWaves,matrixInstrNonkdim,splitKFactor,numStages,wavesPerEU,"
             "gridGroupSize,useAsyncCopy,useBlockPingpong,useInThreadTranspose,"
             "useBufferOps,useBufferAtomics,useReductionLayout,"
-            "useOptimizeEpilogue,useBf16x3ForF32");
+            "useOptimizeEpilogue,useBf16x3ForF32,useCuMode");
   EXPECT_EQ(joinInts(GemmGemmParamsAttr::getPerfConfigDefaults()),
-            "32,32,0,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1");
+            "32,32,0,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1,-1");
 }
 
 TEST(PerfConfigParsingTest, GemmGemmParamsNamedRoundTrip) {
@@ -1010,4 +1074,39 @@ TEST(PerfConfigParsingTest, GemmGemmParamsPositionalDefaultsBf16x3) {
   ASSERT_TRUE(attr);
   EXPECT_EQ(attr.getUseOptimizeEpilogue(), 1);
   EXPECT_EQ(attr.getUseBf16x3ForF32(), kKnobDefault);
+}
+
+TEST(PerfConfigParsingTest, GemmGemmParamsNamedReadsCuMode) {
+  PerfConfigTestEnv e;
+  auto attr = GemmGemmParamsAttr::get(e.str("attn:useCuMode=1"));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), 1);
+  EXPECT_TRUE(GemmGemmParamsAttr::get(e.str("attn:useCuMode=0")));
+  EXPECT_EQ(GemmGemmParamsAttr::get(e.str("attn:")).getUseCuMode(),
+            kKnobDefault);
+}
+
+TEST(PerfConfigParsingTest, GemmGemmParamsNamedRejectsBadCuMode) {
+  PerfConfigTestEnv e;
+  EXPECT_FALSE(GemmGemmParamsAttr::get(e.str("attn:useCuMode=2")));
+}
+
+TEST(PerfConfigParsingTest, GemmGemmParamsNamedCuModeRoundTrip) {
+  PerfConfigTestEnv e;
+  std::string original = attnNamedWithCuMode(
+      {64, 64, 16, 32, 2, 1, 2, 16, 1, 1, 0, 1, -1, -1, -1, -1, -1, -1, -1, -1},
+      1);
+  auto attr = GemmGemmParamsAttr::get(e.str(original));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), 1);
+  EXPECT_EQ(attr.getPerfConfigAttr().strref(), original);
+}
+
+// See `GemmParamsPositionalDefaultsCuMode`.
+TEST(PerfConfigParsingTest, GemmGemmParamsPositionalDefaultsCuMode) {
+  PerfConfigTestEnv e;
+  auto attr = GemmGemmParamsAttr::get(
+      e.str("attn:v6:64,64,16,32,2,1,2,16,1,1,0,1,-1,-1,-1,-1,-1,-1,1"));
+  ASSERT_TRUE(attr);
+  EXPECT_EQ(attr.getUseCuMode(), kKnobDefault);
 }

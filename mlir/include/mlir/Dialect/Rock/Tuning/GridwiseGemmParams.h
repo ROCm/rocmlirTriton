@@ -271,7 +271,8 @@ inline GemmParamsAttr getConservativeDefaultGemmParams(
                              /*useBufferAtomics=*/kKnobDefault,
                              /*useReductionLayout=*/kKnobDefault,
                              /*useOptimizeEpilogue=*/kKnobDefault,
-                             /*useBf16x3ForF32=*/kKnobDefault);
+                             /*useBf16x3ForF32=*/kKnobDefault,
+                             /*useCuMode=*/kKnobDefault);
 }
 
 /// Bump the first param matching `isApplicable` to the front, preserving the

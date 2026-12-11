@@ -716,7 +716,14 @@ def TritonToHsacoPass : Pass<"triton-to-hsaco", "::mlir::ModuleOp"> {
               "compiler.py.">,
        Option<"useExpertScheduling", "use-expert-scheduling", "int", "-1",
               "Tri-state override of the AMDGPU expert-scheduling codegen flag "
-              "(-1=arch default (on for gfx1250), 0=off, 1=on).">];
+              "(-1=arch default (on for gfx1250), 0=off, 1=on).">,
+       Option<"cuMode", "cu-mode", "bool", "false",
+              "Compile the kernel in CU wavefront execution mode instead of the "
+              "default WGP mode: sets the kernel descriptor's "
+              "workgroup_processor_mode bit to 0. Only meaningful on "
+              "architectures with WGP mode (rock::supportsWgpMode); callers must "
+              "pass the result of rock::resolveCuMode so this matches the "
+              "barrier lowering chosen by the Triton pipeline.">];
 }
 
 def RockEmitGpuBinaryPass : Pass<"rock-emit-gpu-binary", "::mlir::ModuleOp"> {

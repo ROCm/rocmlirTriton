@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
+#include "mlir/Dialect/Rock/utility/KnobUtils.h"
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -779,4 +780,45 @@ TEST(AmdArchDbTest, PreferBf16x3ForF32Dot) {
   EXPECT_TRUE(
       preferBf16x3ForF32Dot("amdgcn-amd-amdhsa:gfx950:sramecc+:xnack-"));
   EXPECT_FALSE(preferBf16x3ForF32Dot("amdgcn-amd-amdhsa:gfx942"));
+}
+
+// --- supportsWgpMode / resolveCuMode ---
+
+// The answer comes from LLVM's `supports-wgp` target feature, not from a list
+// in rocMLIR, so this pins the intent: choosing between WGP and CU mode exists
+// on RDNA (gfx10 through gfx13) and not on CDNA or gfx125x, which is CU-only.
+TEST(AmdArchDbTest, SupportsWgpMode) {
+  EXPECT_FALSE(supportsWgpMode("gfx90a"));  // CDNA2
+  EXPECT_FALSE(supportsWgpMode("gfx942"));  // CDNA3
+  EXPECT_FALSE(supportsWgpMode("gfx950"));  // CDNA4
+  EXPECT_TRUE(supportsWgpMode("gfx1030"));  // RDNA2
+  EXPECT_TRUE(supportsWgpMode("gfx1100"));  // RDNA3
+  EXPECT_TRUE(supportsWgpMode("gfx1150"));  // RDNA3.5
+  EXPECT_TRUE(supportsWgpMode("gfx1151"));  // RDNA3.5
+  EXPECT_TRUE(supportsWgpMode("gfx1170"));  // GFX1170
+  EXPECT_TRUE(supportsWgpMode("gfx1200"));  // RDNA4
+  EXPECT_TRUE(supportsWgpMode("gfx1201"));  // RDNA4
+  EXPECT_FALSE(supportsWgpMode("gfx1250")); // CU mode only
+  EXPECT_TRUE(supportsWgpMode("gfx1310"));  // GFX1310
+
+  // Target triples and target modifiers name the same GPU as the bare chip.
+  EXPECT_TRUE(supportsWgpMode("amdgcn-amd-amdhsa:gfx1100"));
+  EXPECT_FALSE(supportsWgpMode("amdgcn-amd-amdhsa:gfx942:sramecc+:xnack-"));
+  EXPECT_FALSE(supportsWgpMode("gfx1250-strict"));
+
+  // Not a GPU LLVM knows: no choice to offer.
+  EXPECT_FALSE(supportsWgpMode("gfx0"));
+}
+
+TEST(AmdArchDbTest, ResolveCuMode) {
+  // The default keeps the compiler's mode (WGP) everywhere.
+  EXPECT_FALSE(resolveCuMode("gfx1151", kKnobDefault));
+  EXPECT_FALSE(resolveCuMode("gfx942", kKnobDefault));
+  // An explicit request is honoured where there is a choice...
+  EXPECT_TRUE(resolveCuMode("gfx1151", 1));
+  EXPECT_TRUE(resolveCuMode("gfx1200", 1));
+  EXPECT_FALSE(resolveCuMode("gfx1151", 0));
+  // ...and ignored where there is not, so callers need not check first.
+  EXPECT_FALSE(resolveCuMode("gfx942", 1));
+  EXPECT_FALSE(resolveCuMode("gfx1250", 1));
 }
