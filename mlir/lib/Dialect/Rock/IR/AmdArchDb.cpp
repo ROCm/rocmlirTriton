@@ -9,24 +9,23 @@
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 
 #include "mlir/Dialect/Rock/utility/loweringUtils.h"
-#include "mlir/Dialect/Rock/utility/tritonUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/TypeUtilities.h"
 
+#include "mlir/Dialect/LLVMIR/ROCDLTargetInfo.h"
+
 #include "llvm/ADT/StringSwitch.h"
-#include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/TargetParser/AMDGPUTargetParser.h"
 
-// Include Triton AMD APIs for intrinsic selection
+// Triton AMD APIs: the ISA family and per-family feature gates, and the
+// MFMA / WMMA intrinsic tables.
 #include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "TritonAMDGPUTransforms/MfmaGroup.h"
 #include "TritonAMDGPUTransforms/WmmaGroup.h"
-
-// triton::AMD::TargetInfo
-#include "lib/TritonAMDGPUToLLVM/TargetInfo.h"
 
 #include <cassert>
 
@@ -52,13 +51,43 @@ std::tuple<StringRef, unsigned> mlir::rock::parseArchString(StringRef arch) {
   return ret;
 }
 
+/// Triton's view of `arch`, which may carry a target-triple prefix or
+/// `:feature` suffixes. Those are stripped first; a `-strict` modifier is kept,
+/// since that is what TargetFeatures keys gfx1250-strict on. The family may be
+/// Unknown, so callers that require a supported chip go through getArch().
+static TargetFeatures getTargetFeatures(StringRef arch) {
+  auto [chip, _] = parseArchString(arch);
+  return TargetFeatures(chip);
+}
+
+/// Same as above, for a chip that has to be supported.
+static TargetFeatures getKnownTargetFeatures(StringRef arch) {
+  TargetFeatures features = getTargetFeatures(arch);
+  if (features.getISAFamily() == ISAFamily::Unknown)
+    llvm_unreachable("Unknown chip");
+  return features;
+}
+
+/// LLVM's view of `arch`, for the per-chip hardware numbers Triton does not
+/// model. The wavefront size is pinned to Triton's, since wave-size-dependent
+/// answers (such as the VGPR count) have to describe the mode we compile in.
+static ROCDL::TargetInfo getLLVMTargetInfo(StringRef arch) {
+  auto [chip, _] = parseArchString(arch);
+  int waveSize = getKnownTargetFeatures(arch).getWarpSize();
+  FailureOr<ROCDL::TargetInfo> info = ROCDL::TargetInfo::get(chip, waveSize);
+  if (failed(info) || info->isUnknown())
+    llvm::report_fatal_error(llvm::Twine("LLVM does not know chip '") + chip +
+                             "'");
+  return *info;
+}
+
+bool mlir::rock::isKnownArch(StringRef arch) {
+  return getTargetFeatures(arch).getISAFamily() != ISAFamily::Unknown;
+}
+
 std::tuple<ISAFamily, StringRef> mlir::rock::getArch(StringRef arch) {
   auto [chip, _] = parseArchString(arch);
-  ISAFamily isaFamily = TargetFeatures(chip).getISAFamily();
-  if (isaFamily == ISAFamily::Unknown) {
-    llvm_unreachable("Unknown chip");
-  }
-  return std::make_tuple(isaFamily, chip);
+  return std::make_tuple(getKnownTargetFeatures(arch).getISAFamily(), chip);
 }
 
 bool mlir::rock::isCDNA(StringRef arch) {
@@ -69,6 +98,14 @@ bool mlir::rock::isCDNA(StringRef arch) {
 bool mlir::rock::isRDNA(StringRef arch) {
   auto [isaFamily, _] = getArch(arch);
   return triton::amdgpu::isRDNA(isaFamily);
+}
+
+int mlir::rock::getMfmaVersion(StringRef arch) {
+  return mlir::getMfmaVersion(getKnownTargetFeatures(arch).getISAFamily());
+}
+
+int mlir::rock::getWmmaVersion(StringRef arch) {
+  return mlir::getWmmaVersion(getKnownTargetFeatures(arch).getISAFamily());
 }
 
 //===----------------------------------------------------------------------===//
@@ -127,15 +164,9 @@ static bool hasMfmaSupport(Location loc, int mfmaVersion, Type elemA,
   return false;
 }
 
-/// Types the gfx1250 scaled WMMA path can lower. The f8f6f4 instruction
-/// also encodes f6E2M3FN and f6E3M2FN, but Triton's scaled-WMMA lowering
-/// rejects FP6, so those types stay off this path.
-static bool isScaledWmmaType(Type type) {
-  return isa<Float8E4M3FNType, Float8E5M2Type, Float4E2M1FNType>(type);
-}
-
 /// Check if scaled WMMA is supported for the given types.
-/// gfx1250 (WMMA version 3) scales f8/f4 inputs with the dedicated
+/// gfx1250 (the only arch with entries today) scales f8/f4 inputs with the
+/// dedicated
 /// `v_wmma_scale` (block 32) and `v_wmma_scale16` (block 16) instructions.
 /// Those live in Triton's WmmaScaleIntrinsic table, not in the unscaled
 /// WmmaIntrinsic table (which has no f4 entries). The 16x16x128 f8f6f4
@@ -145,14 +176,17 @@ static bool isScaledWmmaType(Type type) {
 static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
                                  Type elemOut,
                                  std::optional<int64_t> quantBlockSize) {
-  // Scaled WMMA is only available on gfx1250 (wmmaVersion 3)
-  if (wmmaVersion < 3)
-    return false;
-  if (!isScaledWmmaType(elemA) || !isScaledWmmaType(elemB))
+  // Which WMMA versions have scaled instructions at all is the table's call:
+  // a version without entries fails every lookup below.
+  //
+  // The f8f6f4 instruction also encodes f6E2M3FN and f6E3M2FN, but Triton's
+  // scaled-WMMA lowering rejects FP6, so those types stay off this path.
+  if (!WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemA) ||
+      !WmmaScaleIntrinsic::supportsElemType(wmmaVersion, elemB))
     return false;
 
   // WmmaScaleIntrinsic::get keys on the instruction family, not the element
-  // types, so the isScaledWmmaType filter above is what excludes f16/f6.
+  // types, so the supportsElemType filter above is what excludes f16/f6.
   auto supports = [&](bool isScale16) {
     return succeeded(WmmaScaleIntrinsic::get(
         wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
@@ -163,56 +197,31 @@ static bool hasScaledWmmaSupport(int wmmaVersion, Type elemA, Type elemB,
   return supports(/*isScale16=*/false) || supports(/*isScale16=*/true);
 }
 
-static bool isE8M0ScaleType(Type scaleType) {
-  Type elem = getElementTypeOrSelf(scaleType);
-  return isa<Float8E8M0FNUType>(elem) || elem.isInteger(8);
-}
-
-static bool isE4M3ScaleType(Type scaleType) {
-  return isa<Float8E4M3FNType>(getElementTypeOrSelf(scaleType));
-}
-
+/// Whether `scaleType` is a real block-scale type rather than a stand-in.
+/// The arch probes pass f32 or f8E5M2 only to mean "scales are present".
 static bool isConcreteScaleType(Type scaleType) {
-  return static_cast<bool>(scaleType) &&
-         (isE8M0ScaleType(scaleType) || isE4M3ScaleType(scaleType));
+  if (!scaleType)
+    return false;
+  Type elem = getElementTypeOrSelf(scaleType);
+  return isa<Float8E8M0FNUType, Float8E4M3FNType>(elem) || elem.isInteger(8);
 }
 
 bool mlir::rock::isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA,
                                             Type scaleA, Type elemB,
                                             Type scaleB) {
-  auto [isaFamily, _] = getArch(arch);
-  if (rock::getWmmaVersion(isaFamily) != 3)
-    return false;
+  int wmmaVersion = rock::getWmmaVersion(arch);
   if (!scaleA || !scaleB)
     return false;
   elemA = getElementTypeOrSelf(elemA);
   elemB = getElementTypeOrSelf(elemB);
-
-  auto isF8 = [](Type type) {
-    return isa<Float8E4M3FNType, Float8E5M2Type>(type);
-  };
-  auto isF4 = [](Type type) { return isa<Float4E2M1FNType>(type); };
-  const bool aF8 = isF8(elemA);
-  const bool bF8 = isF8(elemB);
-  const bool aF4 = isF4(elemA);
-  const bool bF4 = isF4(elemB);
-  if (!(aF8 || aF4) || !(bF8 || bF4))
+  // An arch without scaled WMMA instructions has no legal pairing.
+  if (!hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
+                            rock::getAccType(elemA, elemB),
+                            /*quantBlockSize=*/std::nullopt))
     return false;
-
-  const bool aE8 = isE8M0ScaleType(scaleA);
-  const bool bE8 = isE8M0ScaleType(scaleB);
-  const bool aE4 = isE4M3ScaleType(scaleA);
-  const bool bE4 = isE4M3ScaleType(scaleB);
-  // Block 32 (`v_wmma_scale`) and block 16 (`v_wmma_scale16`) share this set.
-  if (aE8 && bE8)
-    return true;
-  if (aF8 && bF4 && aE8 && bE4)
-    return true;
-  if (aF4 && bF8 && aE4 && bE8)
-    return true;
-  if (aF4 && bF4 && aE4 && bE4)
-    return true;
-  return false;
+  return WmmaScaleIntrinsic::supportsScaleTypes(
+      wmmaVersion, elemA, getElementTypeOrSelf(scaleA), elemB,
+      getElementTypeOrSelf(scaleB));
 }
 
 /// Check if WMMA is supported for the given types on the specified version.
@@ -230,8 +239,6 @@ MatrixAccelKind
 mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
                                Type scaleAType, Type scaleBType,
                                std::optional<int64_t> quantBlockSize) {
-  auto [isaFamily, _] = getArch(arch);
-
   // Get element types if these are shaped types
   Type elemA = getElementTypeOrSelf(inputTypeA);
   Type elemB = getElementTypeOrSelf(inputTypeB);
@@ -247,20 +254,20 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
   bool hasScales =
       static_cast<bool>(scaleAType) || static_cast<bool>(scaleBType);
 
-  // E4M3 scales are the gfx1250 WMMA format. The MFMA path bitcasts every
-  // scale to i8, which the hardware reads as E8M0, so an E4M3 scale must not
-  // be classified as ScaledMFMA. It is ScaledWMMA only on WMMA version 3.
+  // E4M3 scales are a scaled WMMA format. The MFMA path bitcasts every scale
+  // to i8, which the hardware reads as E8M0, so an E4M3 scale must not be
+  // classified as ScaledMFMA. Whether the arch has a scaled WMMA instruction
+  // that takes it is decided below; without one the result is None, since an
+  // E4M3 scale has no unscaled lowering either.
   auto isE4M3Scale = [](Type scaleType) {
     return static_cast<bool>(scaleType) &&
            isa<Float8E4M3FNType>(getElementTypeOrSelf(scaleType));
   };
   bool e4m3Scale = isE4M3Scale(scaleAType) || isE4M3Scale(scaleBType);
-  int wmmaVersion = rock::getWmmaVersion(isaFamily);
-  if (e4m3Scale && wmmaVersion != 3)
-    return MatrixAccelKind::None;
+  int wmmaVersion = rock::getWmmaVersion(arch);
 
   // Check MFMA support (CDNA architectures)
-  int mfmaVersion = rock::getMfmaVersion(isaFamily);
+  int mfmaVersion = rock::getMfmaVersion(arch);
   if (mfmaVersion > 0 && !e4m3Scale) {
     // Scaled MFMA requires: CDNA4 (version 4) + F8/F6/F4 input types
     // This mirrors AccelerateAMDMatmul.cpp:
@@ -279,14 +286,12 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
 
   // Check WMMA support (RDNA architectures)
   if (wmmaVersion > 0) {
-    // Scaled WMMA requires gfx1250 (version 3) and f8E4M3FN / f8E5M2 /
-    // f4E2M1FN, including mixed f8/f4. FP6 is a hardware format on the same
-    // instruction, but Triton does not lower it.
-    bool canUseScaledWmma = hasScales && wmmaVersion >= 3 &&
-                            isScaledWmmaType(elemA) && isScaledWmmaType(elemB);
-
-    if (canUseScaledWmma && hasScaledWmmaSupport(wmmaVersion, elemA, elemB,
-                                                 elemOut, quantBlockSize)) {
+    // Scaled WMMA needs a scaled instruction for these types in Triton's
+    // table: today gfx1250, for f8E4M3FN / f8E5M2 / f4E2M1FN including mixed
+    // f8/f4. FP6 is a hardware format on the same instruction, but Triton
+    // does not lower it.
+    if (hasScales && hasScaledWmmaSupport(wmmaVersion, elemA, elemB, elemOut,
+                                          quantBlockSize)) {
       // Dummy scale types (the arch probe passes f32 or f8E5M2) only mean
       // "scales are present". A real E8M0/E4M3 pair has to be one of the
       // combinations the scale and scale16 instructions accept.
@@ -361,7 +366,6 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
   Type elemA = getElementTypeOrSelf(inputTypeA);
   Type elemB = getElementTypeOrSelf(inputTypeB);
   Type elemOut = rock::getAccType(elemA, elemB);
-  auto [isaFamily, _] = getArch(arch);
 
   // Both selectFor()s walk their candidates widest-K first and then fall
   // through to "the only / smallest-K intrinsic", so an input K of zero skips
@@ -373,14 +377,14 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
     // Scaled WMMA always consumes K=128. The unscaled f8 table also has a
     // K=64 instruction, which cannot carry the scale operands.
     if (accelKind == MatrixAccelKind::ScaledWMMA) {
-      int wmmaVersion = rock::getWmmaVersion(isaFamily);
+      int wmmaVersion = rock::getWmmaVersion(arch);
       auto scaleInstr = WmmaScaleIntrinsic::get(
           wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, elemA, elemB, elemOut,
           /*isScale16=*/false, /*isTransposed=*/false);
       if (succeeded(scaleInstr))
         return static_cast<int64_t>(scaleInstr->kDim);
     }
-    auto instr = WmmaIntrinsic::selectFor(rock::getWmmaVersion(isaFamily),
+    auto instr = WmmaIntrinsic::selectFor(rock::getWmmaVersion(arch),
                                           kWmmaNonKDim, kWmmaNonKDim, narrowest,
                                           elemA, elemB, elemOut);
 
@@ -392,7 +396,7 @@ mlir::rock::getAccelInstrMinKDim(StringRef arch, Type inputTypeA,
 
   MLIRContext *ctx = elemA.getContext();
   auto instr = MfmaIntrinsic::selectFor(
-      UnknownLoc::get(ctx), rock::getMfmaVersion(isaFamily), instrNonKDim,
+      UnknownLoc::get(ctx), rock::getMfmaVersion(arch), instrNonKDim,
       instrNonKDim, narrowest, elemA, elemB,
       /*withScale=*/accelKind == MatrixAccelKind::ScaledMFMA,
       /*useTF32=*/false);
@@ -408,6 +412,21 @@ FailureOr<int64_t> mlir::rock::getAccelInstrMinKDim(
                               gemmOp.getScaleBType());
 }
 
+bool mlir::rock::supports16BitAccumulation(StringRef arch, Type elemA,
+                                           Type elemB, Type accType) {
+  if (!isa<Float16Type, BFloat16Type>(accType))
+    return false;
+  TargetFeatures features = getKnownTargetFeatures(arch);
+  int wmmaVersion = mlir::getWmmaVersion(features.getISAFamily());
+  if (wmmaVersion == 0)
+    return false;
+  // Use a large K so selectFor() matches whichever kDim the table offers.
+  constexpr unsigned largeK = 512;
+  return succeeded(WmmaIntrinsic::selectFor(
+      wmmaVersion, kWmmaNonKDim, kWmmaNonKDim, largeK, elemA, elemB, accType,
+      features.getUnsupportedWmmaFeatures()));
+}
+
 bool mlir::rock::archSupportsAccelFp8(StringRef arch) {
   // Hardware-capability check via the underlying MFMA / WMMA version tables.
   // We deliberately do NOT probe through getMatrixAccelKind here, because
@@ -420,9 +439,7 @@ bool mlir::rock::archSupportsAccelFp8(StringRef arch) {
   //   - MFMA v4 (CDNA4 / gfx950) : FNUZ + OCP FP8 native.
   //   - WMMA v2 (RDNA4 / gfx12*) : OCP FP8 native.
   //   - WMMA v3 (gfx1250)        : OCP FP8 native.
-  auto [isaFamily, _] = getArch(arch);
-  return rock::getMfmaVersion(isaFamily) >= 3 ||
-         rock::getWmmaVersion(isaFamily) >= 2;
+  return rock::getMfmaVersion(arch) >= 3 || rock::getWmmaVersion(arch) >= 2;
 }
 
 bool mlir::rock::archSupportsScaledGemm(StringRef arch) {
@@ -471,10 +488,15 @@ int64_t mlir::rock::getMaxNumChiplets(StringRef arch) {
   case ISAFamily::CDNA4:
   case ISAFamily::CDNA5:
     return 8;
-  default:
+  case ISAFamily::Unknown:
+  case ISAFamily::CDNA2:
+  case ISAFamily::RDNA3:
+  case ISAFamily::RDNA4m:
+  case ISAFamily::RDNA4:
+  case ISAFamily::GFX1310:
     return 1;
   }
-  return 1;
+  llvm_unreachable("unhandled ISAFamily in getMaxNumChiplets");
 }
 
 int64_t mlir::rock::inferNumChiplets(StringRef arch, int64_t numCUs) {
@@ -537,15 +559,11 @@ int64_t mlir::rock::getMinNumCU(StringRef arch) {
 }
 
 int64_t mlir::rock::getWaveSize(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.getWarpSize();
+  return getKnownTargetFeatures(arch).getWarpSize();
 }
 
 int64_t mlir::rock::getLDSSize(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.getSharedMemorySize();
+  return getKnownTargetFeatures(arch).getSharedMemorySize();
 }
 
 int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
@@ -630,60 +648,28 @@ int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
 }
 
 int64_t mlir::rock::getMaxWavesPerEU(StringRef arch) {
-  auto [isaFamily, _] = getArch(arch);
-
-  switch (isaFamily) {
-  case ISAFamily::CDNA2:
-  case ISAFamily::CDNA3:
-  case ISAFamily::CDNA4:
-    return 8;
-    break;
-  case ISAFamily::RDNA3:
-  case ISAFamily::RDNA4m:
-  case ISAFamily::RDNA4:
-  case ISAFamily::CDNA5:
-  case ISAFamily::GFX1310:
-    return 16;
-    break;
-  default:
-    return 1;
-  }
-  return 1;
+  return *getLLVMTargetInfo(arch).getMaxWavesPerEU();
 }
 
 int64_t mlir::rock::getVGPRsPerEU(StringRef arch) {
-  auto [isaFamily, chip] = getArch(arch);
+  ROCDL::TargetInfo info = getLLVMTargetInfo(arch);
+  return llvm::AMDGPU::getTotalNumVGPRs(info.getGPUKind(),
+                                        /*IsWave32=*/*info.getWavefrontSize() ==
+                                            32);
+}
 
-  switch (isaFamily) {
-  case ISAFamily::CDNA2:
-  case ISAFamily::CDNA3:
-  case ISAFamily::CDNA4:
-    return 512;
-  case ISAFamily::RDNA3:
-    // Match LLVM's coverage: getTotalNumVGPRs() in
-    // llvm/lib/Target/AMDGPU/Utils/AMDGPUBaseInfo.cpp and the
-    // Feature1536VGPRs definition / FeatureISAVersion11_* lists in
-    // llvm/lib/Target/AMDGPU/AMDGPU.td.
-    if (chip == "gfx1100" || chip == "gfx1101" || chip == "gfx1151")
-      return 1536;
-    return 1024;
-  case ISAFamily::RDNA4m:
-    return 1024;
-  case ISAFamily::RDNA4:
-  case ISAFamily::GFX1310:
-    return 1536;
-  case ISAFamily::CDNA5:
-    return 1024;
-  case ISAFamily::Unknown:
-    return 512;
-  }
-  llvm_unreachable("unhandled ISAFamily in getVGPRsPerEU");
+int64_t mlir::rock::getBufferNumRecordsWidth(StringRef arch) {
+  std::optional<unsigned> width =
+      getLLVMTargetInfo(arch).getBufferResourceNumRecordsWidth();
+  if (!width)
+    llvm::report_fatal_error(
+        llvm::Twine("LLVM does not know the buffer num_records width of '") +
+        arch + "'");
+  return *width;
 }
 
 bool mlir::rock::supportsMultiCTALaunch(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.supportsMultiCTALaunch();
+  return getKnownTargetFeatures(arch).supportsMultiCTALaunch();
 }
 
 int64_t mlir::rock::getMaxNumCTAs(StringRef arch) {
@@ -698,31 +684,26 @@ int64_t mlir::rock::getMaxNumCTAs(StringRef arch) {
 // validation, and applies the same unsupported policy forward to gfx950 and
 // future archs instead of generating configs that the backend should not use.
 int64_t mlir::rock::getMaxKpack(StringRef arch) {
-  // kpack != 1 is unsupported on gfx950 and gfx1250 (and any newer arch);
-  // older archs (gfx9 < gfx950, all of gfx11, gfx12 < gfx1250) still
-  // accept kpack in {1, 2}.
-  auto [chip, _] = parseArchString(arch);
-  // A target modifier like gfx1250-strict's "-strict" suffix selects a
-  // code-object variant, not a different ISA, so kpack support follows the
-  // base arch. Without this the hex parse below just fails on the suffix.
-  chip = chip.split('-').first;
-  // consume_front does double duty: it checks for the "gfx" prefix and
-  // strips it from `chip` in-place when present
-  if (!chip.consume_front("gfx"))
-    return 1; // not a gfx target -> safest
-
-  // Parse the stripped digits as hex (e.g. "950" -> n = 0x950).
-  unsigned n = 0;
-  if (chip.getAsInteger(/*radix=*/16, n))
-    return 1; // malformed id (e.g. "gfx" alone) -> safest
-
-  if (n < 0x950) // gfx9 pre-CDNA4 (e.g., gfx908/90a)
+  // kpack != 1 is unsupported from CDNA4 (gfx950) and CDNA5 (gfx1250) on;
+  // the older families still accept kpack in {1, 2}.
+  //
+  // Unlike most queries here this one tolerates an unknown chip, because the
+  // perf scripts and lit config call it on whatever device they find. An
+  // unknown chip gets the safest answer.
+  switch (getTargetFeatures(arch).getISAFamily()) {
+  case ISAFamily::CDNA2:
+  case ISAFamily::CDNA3:
+  case ISAFamily::RDNA3:
+  case ISAFamily::RDNA4m:
+  case ISAFamily::RDNA4:
     return 2;
-
-  if (0x1000 <= n && n < 0x1250) // all of gfx11 + gfx12 < gfx1250
-    return 2;
-
-  return 1; // gfx950+, gfx1250+, gfx13xx+, anything else
+  case ISAFamily::CDNA4:
+  case ISAFamily::CDNA5:
+  case ISAFamily::GFX1310:
+  case ISAFamily::Unknown:
+    return 1;
+  }
+  llvm_unreachable("unhandled ISAFamily in getMaxKpack");
 }
 
 // A non-power-of-two kPerBlock makes rock-gridwise-gemm-to-blockwise peel the
@@ -747,9 +728,7 @@ bool mlir::rock::preferBf16x3ForF32Dot(StringRef arch) {
 }
 
 bool mlir::rock::supportsTDM(StringRef arch) {
-  auto [_, chip] = getArch(arch);
-  triton::AMD::TargetInfo targetInfo(chip.str());
-  return targetInfo.supportsTDM();
+  return getKnownTargetFeatures(arch).supportsTDM();
 }
 
 bool mlir::rock::tritonLowersTanhToNativeInst(StringRef arch) {

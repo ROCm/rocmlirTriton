@@ -11,6 +11,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/Support/DebugStringHelper.h"
 
 #include "gtest/gtest.h"
 
@@ -167,7 +168,8 @@ TEST(AmdArchDbTest, VGPRsPerEU) {
   // GFX1250 has Feature1024AddressableVGPRs, not Feature1536VGPRs.
   EXPECT_EQ(getVGPRsPerEU("gfx1250"), 1024);
   EXPECT_EQ(getVGPRsPerEU("gfx1251"), 1024);
-  EXPECT_EQ(getVGPRsPerEU("gfx1310"), 1536);
+  // Nor does gfx1310 have Feature1536VGPRs in LLVM.
+  EXPECT_EQ(getVGPRsPerEU("gfx1310"), 1024);
 }
 
 // --- getWaveSize ---
@@ -194,7 +196,11 @@ TEST(AmdArchDbTest, LDSSize) {
   EXPECT_EQ(getLDSSize("gfx1170"), 65536);  // GFX1170: 64 KB (gfx11 core)
   EXPECT_EQ(getLDSSize("gfx1200"), 65536);  // RDNA4: 64 KB
   EXPECT_EQ(getLDSSize("gfx1250"), 327680); // GFX1250: 320 KB
-  EXPECT_EQ(getLDSSize("gfx1310"), 65536);  // GFX1310: 64 KB in public LLVM
+  // TODO(gfx1310): re-enable once ROCm/triton reports gfx1310's 192 KiB of
+  // LDS (TargetFeatures::getSharedMemorySize); until then it falls through to
+  // the 64 KiB default. Also re-enable kGfx1310LdsPinned in
+  // AmdArchDbGoldenTests.cpp.
+  // EXPECT_EQ(getLDSSize("gfx1310"), 196608); // GFX1310: 192 KB
 }
 
 // --- getLastLevelCacheSize ---
@@ -391,6 +397,14 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   EXPECT_NE(getMatrixAccelKind("gfx950", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
                                e.f8e4m3fn),
             MatrixAccelKind::ScaledMFMA);
+  // gfx1200 has unscaled fp8 WMMA but no scaled WMMA, and an E4M3 scale has
+  // no unscaled lowering.
+  EXPECT_EQ(getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
+                               e.f8e4m3fn),
+            MatrixAccelKind::None);
+  EXPECT_EQ(
+      getMatrixAccelKind("gfx1200", e.f8e4m3fn, e.f8e4m3fn, e.f8e8m0, e.f8e8m0),
+      MatrixAccelKind::WMMA);
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e5m2, e.f8e5m2, e.f32, e.f32),
             MatrixAccelKind::ScaledWMMA);
   // fp4 uses v_wmma_scale / v_wmma_scale16, including mixed f8/f4.
@@ -447,6 +461,51 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
   // Scales with non-F8/F4 types fall back to regular WMMA
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f16, e.f16, e.f32, e.f32),
             MatrixAccelKind::WMMA);
+}
+
+// Every operand x scale pairing on gfx1250, against the scaled WMMA rule:
+// fp8 operands need an E8M0 scale, fp4 operands take E8M0 or E4M3, and
+// fp4 x fp4 needs the same scale format on both sides. i8 is E8M0. f6 is a
+// hardware format Triton does not lower, so it is never legal here.
+TEST(AmdArchDbTest, LegalScaledWmmaTypeComboGrid) {
+  ArchTestEnv e;
+  Type i8 = e.i8;
+  SmallVector<Type> elems = {e.f8e4m3fn, e.f8e5m2, e.f4e2m1fn, e.f6e2m3fn,
+                             e.f16};
+  SmallVector<Type> scales = {e.f8e8m0, i8, e.f8e4m3fn, e.f32};
+  auto isE8M0 = [&](Type t) { return t == e.f8e8m0 || t == i8; };
+  auto isFp8 = [&](Type t) { return t == e.f8e4m3fn || t == e.f8e5m2; };
+  auto isFp4 = [&](Type t) { return t == e.f4e2m1fn; };
+  auto fits = [&](Type elem, Type scale) {
+    if (isFp8(elem))
+      return isE8M0(scale);
+    if (isFp4(elem))
+      return isE8M0(scale) || scale == e.f8e4m3fn;
+    return false;
+  };
+  for (Type a : elems)
+    for (Type sa : scales)
+      for (Type b : elems)
+        for (Type sb : scales) {
+          bool expected = fits(a, sa) && fits(b, sb) &&
+                          !(isFp4(a) && isFp4(b) && isE8M0(sa) != isE8M0(sb));
+          EXPECT_EQ(isLegalScaledWmmaTypeCombo("gfx1250", a, sa, b, sb),
+                    expected)
+              << "A=" << debugString(a) << " scaleA=" << debugString(sa)
+              << " B=" << debugString(b) << " scaleB=" << debugString(sb);
+        }
+  // No pairing is legal on an arch without scaled WMMA, whatever its WMMA
+  // version (none, v1, v2).
+  for (StringRef arch :
+       {"gfx942", "gfx950", "gfx1100", "gfx1170", "gfx1200", "gfx1310"})
+    for (Type a : elems)
+      for (Type sa : scales)
+        for (Type b : elems)
+          for (Type sb : scales)
+            EXPECT_FALSE(isLegalScaledWmmaTypeCombo(arch, a, sa, b, sb))
+                << arch.str() << " A=" << debugString(a)
+                << " scaleA=" << debugString(sa) << " B=" << debugString(b)
+                << " scaleB=" << debugString(sb);
 }
 
 // Tests for getAccelInstrMinKDim
@@ -574,6 +633,40 @@ TEST(AmdArchDbTest, SupportsTDM) {
   EXPECT_TRUE(supportsTDM("gfx1250"));  // GFX1250
 }
 
+// --- supports16BitAccumulation ---
+//
+// Read off Triton's WMMA intrinsic table. That table is wider than what
+// Triton's chooseWmmaInstruction emits (no 16-bit accumulator before WMMA v3),
+// which these tests pin so that closing the gap is a visible change.
+
+TEST(AmdArchDbTest, Supports16BitAccumulation) {
+  ArchTestEnv e;
+  // gfx1250 (WMMA v3): f16 accumulate and fp8 -> f16, but no bf16 accumulate.
+  EXPECT_TRUE(supports16BitAccumulation("gfx1250", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx1250", e.bf16, e.bf16, e.bf16));
+  EXPECT_TRUE(
+      supports16BitAccumulation("gfx1250", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // gfx1250-strict disables every v3 16-bit-input WMMA.
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1250-strict", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1250-strict", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // WMMA v1 / v2: the table has f16 and bf16 accumulate, but no fp8 -> f16.
+  for (StringRef arch : {"gfx1100", "gfx1170", "gfx1200"}) {
+    SCOPED_TRACE(arch.str());
+    EXPECT_TRUE(supports16BitAccumulation(arch, e.f16, e.f16, e.f16));
+    EXPECT_TRUE(supports16BitAccumulation(arch, e.bf16, e.bf16, e.bf16));
+  }
+  EXPECT_FALSE(
+      supports16BitAccumulation("gfx1200", e.f8e4m3fn, e.f8e5m2, e.f16));
+  // No WMMA at all.
+  EXPECT_FALSE(supports16BitAccumulation("gfx942", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx950", e.f16, e.f16, e.f16));
+  EXPECT_FALSE(supports16BitAccumulation("gfx1310", e.f16, e.f16, e.f16));
+  // Not a 16-bit float accumulator.
+  EXPECT_FALSE(supports16BitAccumulation("gfx1250", e.f16, e.f16, e.f32));
+}
+
 // --- tritonLowersTanhToNativeInst ---
 //
 // Mirrors the GFX1250 gate on the __triton_hip_fast_tanhf rewrite in Triton's
@@ -626,6 +719,20 @@ TEST(AmdArchDbTest, IsRDNA) {
   EXPECT_FALSE(isRDNA("amdgcn-amd-amdhsa:gfx942"));
 }
 
+// --- isKnownArch ---
+
+TEST(AmdArchDbTest, IsKnownArch) {
+  EXPECT_TRUE(isKnownArch("gfx942"));
+  EXPECT_TRUE(isKnownArch("gfx1250-strict"));
+  EXPECT_TRUE(isKnownArch("amdgcn-amd-amdhsa:gfx950:sramecc+:xnack-"));
+  // Chips Triton has no ISA family for.
+  EXPECT_FALSE(isKnownArch("gfx908"));
+  EXPECT_FALSE(isKnownArch("gfx1030"));
+  EXPECT_FALSE(isKnownArch("gfx999"));
+  EXPECT_FALSE(isKnownArch("badarch"));
+  EXPECT_FALSE(isKnownArch(""));
+}
+
 // --- getArch (arch-string parsing) ---
 
 TEST(AmdArchDbTest, GetArchChipParsingGfx1170) {
@@ -669,6 +776,15 @@ TEST(AmdArchDbTest, MaxKpack) {
   // through to the malformed-id case.
   EXPECT_EQ(getMaxKpack("gfx1250-strict"), 1);
   EXPECT_EQ(getMaxKpack("amdgcn-amd-amdhsa:gfx1250-strict"), 1);
+}
+
+// Chips with no Triton ISA family (gfx908 / CDNA1, gfx1030 / RDNA2, ...) get
+// the safest answer rather than an error, because the perf scripts and lit
+// config ask about whatever device they run on.
+TEST(AmdArchDbTest, MaxKpackUnknownChip) {
+  EXPECT_EQ(getMaxKpack("gfx908"), 1);
+  EXPECT_EQ(getMaxKpack("gfx1030"), 1);
+  EXPECT_EQ(getMaxKpack("badarch"), 1);
 }
 
 // --- archSupportsAccelFp8 ---

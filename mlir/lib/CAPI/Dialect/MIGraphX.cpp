@@ -8,7 +8,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir-c/Dialect/MIGraphX.h"
-#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Pass.h"
 #include "mlir/CAPI/Registration.h"
@@ -326,10 +325,8 @@ MLIR_CAPI_EXPORTED bool mlirMIGraphXLDSUsageFitsArch(int64_t gemmO,
 
   llvm::StringRef archStr(arch);
   mlir::RocmDeviceName devName;
-  auto [chip, _] = mlir::rock::parseArchString(archStr);
   if (archStr.empty() || mlir::failed(devName.parse(archStr)) ||
-      mlir::triton::amdgpu::TargetFeatures(chip).getISAFamily() ==
-          mlir::triton::amdgpu::ISAFamily::Unknown) {
+      !mlir::rock::isKnownArch(archStr)) {
     llvm::errs() << "could not estimate LDS usage: invalid architecture '"
                  << archStr << "'\n";
     return false;

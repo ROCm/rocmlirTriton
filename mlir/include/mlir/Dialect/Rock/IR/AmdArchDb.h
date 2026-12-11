@@ -36,19 +36,18 @@ enum class MatrixAccelKind {
 };
 
 /// Whether this operand and scale combination is legal for scaled WMMA on
-/// `arch`. Only gfx1250 (WMMA version 3) has scaled WMMA today, and the set
-/// below is its set (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and
-/// block-16 forms of the 16x16x128 f8f6f4 instruction).
+/// `arch`, as Triton's WmmaScaleIntrinsic::supportsScaleTypes decides it for
+/// the arch's WMMA version. An arch with no scaled WMMA instruction in
+/// Triton's table has no legal pair. Only gfx1250 has one today
+/// (`v_wmma_scale*` and `v_wmma_scale16*`, the block-32 and block-16 forms of
+/// the 16x16x128 f8f6f4 instruction), and both block sizes accept the same
+/// pairs.
 ///
-/// Both block sizes accept the same type pairs. `scaleA` / `scaleB` element
-/// types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the E8M0 bitcast):
-/// - E8M0 x E8M0: any mix of f8E4M3FN, f8E5M2, and f4E2M1FN
-/// - f8 x f4: E8M0 on the f8 side and f8E4M3FN on the f4 side
-/// - f4 x f8: f8E4M3FN on the f4 side and E8M0 on the f8 side
-/// - f4 x f4: f8E4M3FN on both sides
-///
-/// The instruction can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does
-/// not lower those encodings, so they are rejected here.
+/// `scaleA` / `scaleB` element types are `f8E8M0FNU`, `f8E4M3FN`, or `i8` (the
+/// E8M0 bitcast). fp8 operands need an E8M0 scale; fp4 operands take either,
+/// but fp4 x fp4 needs the same scale format on both sides. The instruction
+/// can also encode f6 (f6E2M3FN / f6E3M2FN), but Triton does not lower those
+/// encodings, so they are rejected here.
 bool isLegalScaledWmmaTypeCombo(StringRef arch, Type elemA, Type scaleA,
                                 Type elemB, Type scaleB);
 
@@ -85,6 +84,12 @@ MatrixAccelKind getMatrixAccelKind(StringRef arch,
 /// target-triple prefix and `:feature` suffixes.
 std::tuple<StringRef, unsigned> parseArchString(StringRef arch);
 
+/// Whether `arch` names a chip Rock can target, i.e. one Triton assigns an
+/// ISA family. The other queries here treat an unknown chip as a programming
+/// error, so input from outside the compiler should be checked with this
+/// first.
+bool isKnownArch(StringRef arch);
+
 /// Extract the ISAFamily and chip name from an architecture string. The chip
 /// name is the bare gfx token (e.g. "gfx1100"), with any target-triple prefix
 /// and `:feature` suffixes stripped.
@@ -99,6 +104,14 @@ bool isCDNA(StringRef arch);
 /// Triton's `triton::amdgpu::isRDNA`. Note that gfx906 (GCN5_1) is in neither
 /// line, so `isCDNA` and `isRDNA` are not complements.
 bool isRDNA(StringRef arch);
+
+/// The MFMA instruction-set generation of this arch (2 for CDNA2 .. 4 for
+/// CDNA4), as Triton's MfmaIntrinsic::selectFor takes it; 0 without MFMA.
+int getMfmaVersion(StringRef arch);
+
+/// The WMMA instruction-set generation of this arch (1 for RDNA3, 2 for RDNA4,
+/// 3 for CDNA5), as Triton's WmmaIntrinsic::selectFor takes it; 0 without WMMA.
+int getWmmaVersion(StringRef arch);
 
 /// Check if hardware matrix acceleration is available for the given GEMM op.
 /// Returns true if any acceleration (MFMA, WMMA, ScaledMFMA, ScaledWMMA)
@@ -139,11 +152,27 @@ int64_t getMaxNumChiplets(StringRef arch);
 /// Infer the active chiplet count from the architecture and live CU count.
 int64_t inferNumChiplets(StringRef arch, int64_t numCUs);
 
-/// Get maximum number of waves per EU per arch
+/// Get maximum number of waves per EU per arch, from LLVM's AMDGPU target
+/// parser.
 int64_t getMaxWavesPerEU(StringRef arch);
 
-/// Get the SIMD VGPR file size per execution unit for this arch.
+/// Get the SIMD VGPR file size per execution unit for this arch, at the wave
+/// size Triton compiles for, from LLVM's AMDGPU target parser. This is the
+/// register file the backend allocates against, so a budget derived from it
+/// matches what compiles without spilling.
 int64_t getVGPRsPerEU(StringRef arch);
+
+/// Whether this arch has a WMMA instruction that multiplies `elemA` by
+/// `elemB` and accumulates in the 16-bit float type `accType` (f16 or bf16),
+/// according to Triton's WMMA intrinsic table. Instructions the target's
+/// variant disables (gfx1250-strict's restricted WMMA) do not count.
+///
+/// TODO: The table is wider than what Triton emits. Its chooseWmmaInstruction
+/// (AccelerateAMDMatmul.cpp) only offers a 16-bit accumulator on WMMA v3, so on
+/// gfx11 / gfx12 a 16-bit accumulator requested here is widened back to f32.
+/// Offer the 16-bit candidates there too, so the two agree.
+bool supports16BitAccumulation(StringRef arch, Type elemA, Type elemB,
+                               Type accType);
 
 /// Whether this architecture has any FP8 matrix-acceleration intrinsics
 /// (MFMA on CDNA3+, WMMA on RDNA4+ / GFX1250). Independent of any specific
@@ -172,6 +201,11 @@ int64_t getLDSSize(StringRef arch);
 /// fall back to the maximum across their ISA family.
 int64_t getLastLevelCacheSize(StringRef arch);
 
+/// Width in bits of the num_records field of a buffer resource descriptor (V#)
+/// on this arch, from LLVM's AMDGPU target parser: 32 on most targets, 45 on
+/// those whose descriptor carries a wider extent (gfx1250, gfx13).
+int64_t getBufferNumRecordsWidth(StringRef arch);
+
 /// Whether the architecture supports multi-CTA
 bool supportsMultiCTALaunch(StringRef arch);
 
@@ -179,7 +213,8 @@ bool supportsMultiCTALaunch(StringRef arch);
 /// Returns 1 if multi-CTA is not supported.
 int64_t getMaxNumCTAs(StringRef arch);
 
-/// Get the maximum supported `kpack` perf-config value for this arch.
+/// Get the maximum supported `kpack` perf-config value for this arch. Unlike
+/// most queries here, an unknown chip is not an error: it gets 1.
 int64_t getMaxKpack(StringRef arch);
 
 /// Whether a non-power-of-two `kPerBlock` perf-config value may be used on this
@@ -202,7 +237,7 @@ bool supportsTDM(StringRef arch);
 /// turns the call into `llvm.amdgcn.tanh.f32` lives in Triton's
 /// `convert-builtin-func-to-llvm` pass
 /// (`third_party/amd/lib/TritonAMDGPUToLLVM/BuiltinFuncToLLVM.cpp`) and is
-/// gated on `ISAFamily::GFX1250` exactly, so this mirrors that gate rather
+/// gated on `ISAFamily::CDNA5` exactly, so this mirrors that gate rather
 /// than LLVM's `FeatureTanhInsts`. The two do not agree: LLVM gives gfx13 the
 /// feature as well, but Triton leaves the call there as a full OCML library
 /// call, which is the slower path this predicate exists to avoid choosing.
