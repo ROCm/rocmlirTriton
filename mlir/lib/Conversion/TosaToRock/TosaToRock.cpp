@@ -2618,10 +2618,9 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
         tosa::TransposeOp::getOperationName(), tosa::MulOp::getOperationName()};
 
     Value inputToContinue = select.getInput3();
-    AttentionMaskResult result{inputToContinue, nullptr,      nullptr,
-                               std::nullopt,    std::nullopt, std::nullopt,
-                               tosa::SelectOp(), nullptr,    std::nullopt,
-                               std::nullopt};
+    AttentionMaskResult result{
+        inputToContinue, nullptr,          nullptr, std::nullopt, std::nullopt,
+        std::nullopt,    tosa::SelectOp(), nullptr, std::nullopt, std::nullopt};
 
     // Analyze the first (outer) select
     analyzeSelectForAttentionMask(select, result, opsToSkip, blockArgSkip);
@@ -3094,8 +3093,7 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
   // chunks), a power-of-2 splitKV and Q broadcast over splitKV. This is
   // deliberately conservative: a false "yes" gives wrong results when the
   // position mask is peeled off, a false "no" only costs performance.
-  bool splitKVWillBeRemoved(Value queries, int64_t splitKV,
-                            bool hasLse) const {
+  bool splitKVWillBeRemoved(Value queries, int64_t splitKV, bool hasLse) const {
     return hasLse && rock::isSupportedSplitKV(splitKV) &&
            succeeded(checkSplitKVBroadcastQ(queries, splitKV));
   }
@@ -3375,8 +3373,8 @@ struct AttentionRewritePattern : public OpRewritePattern<tosa::MatMulOp> {
     // compares a peeled bound with chunk-local indices otherwise). So:
     //  - the plain KV-cache bound (and a select-based causal mask below it) is
     //    peeled tentatively: its selects are kept in the body and marked, and
-    //    DetectFlashDecoding removes them if it removes the split, or clears the
-    //    peel if it does not;
+    //    DetectFlashDecoding removes them if it removes the split, or clears
+    //    the peel if it does not;
     //  - any other mask (prefix, look-back, clip) is peeled only if the Q-side
     //    prediction says the split is removed, and otherwise stays elementwise.
     bool splitVisible = hasVisibleSplitKV(softmaxInput);

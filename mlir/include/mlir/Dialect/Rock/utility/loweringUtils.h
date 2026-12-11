@@ -69,8 +69,7 @@ inline bool isSupportedSplitKV(int64_t splitKV) {
 /// inside a rock.attention preSoftmax body. Set by TosaToRock when the KV split
 /// is still visible; DetectFlashDecoding removes the select when it removes the
 /// split (the peeled bound takes over), and keeps it otherwise.
-inline constexpr llvm::StringLiteral kKVMaskSelectAttr =
-    "rock.kv_mask_select";
+inline constexpr llvm::StringLiteral kKVMaskSelectAttr = "rock.kv_mask_select";
 
 /// Marks a rock.attention op whose lastValidKVIndex was peeled while the KV
 /// split was still visible. The peeled bound is only correct if the split is

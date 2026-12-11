@@ -355,9 +355,9 @@ static SmallVector<Value> pruneUnusedPreSoftmaxInputs(Region &body,
 
 // Removes the KV-mask selects that TosaToRock marked (kKVMaskSelectAttr) from a
 // preSoftmax body, then the ops the removal left dead. Used when the split is
-// removed: the peeled lastValidKVIndex (and causal attribute) now carry the mask.
-// All IR changes go through the rewriter: the greedy driver's worklist can hold
-// the body ops, so erasing them directly leaves dangling pointers.
+// removed: the peeled lastValidKVIndex (and causal attribute) now carry the
+// mask. All IR changes go through the rewriter: the greedy driver's worklist
+// can hold the body ops, so erasing them directly leaves dangling pointers.
 static void removeTentativeKVMaskSelects(PatternRewriter &rewriter,
                                          Region &body) {
   if (body.empty())
@@ -386,9 +386,8 @@ static void removeTentativeKVMaskSelects(PatternRewriter &rewriter,
 static void clearKVMaskMarks(PatternRewriter &rewriter, Region &body) {
   body.walk([&](Operation *op) {
     if (op->hasAttr(rock::kKVMaskSelectAttr))
-      rewriter.modifyOpInPlace(op, [&] {
-        op->removeAttr(rock::kKVMaskSelectAttr);
-      });
+      rewriter.modifyOpInPlace(
+          op, [&] { op->removeAttr(rock::kKVMaskSelectAttr); });
   });
 }
 
@@ -443,7 +442,8 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
   }
 
   // Detects the KV split and rewrites the op if it is removed. Returns failure
-  // if it is not (possibly leaving unused transform ops behind, which are dead).
+  // if it is not (possibly leaving unused transform ops behind, which are
+  // dead).
   LogicalResult detectAndRewrite(AttentionOp op,
                                  PatternRewriter &rewriter) const {
     // Only process if splitKV is currently 1 (not yet detected/set)
@@ -558,9 +558,9 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
 
     auto newOp = rock::AttentionOp::create(
         rewriter, op->getLoc(), resultType, lseType, newQueries, newKeys,
-        newValues, preSoftmaxInputs,
-        maybeNewLastValidKVIndex.value(), maybeNewPrefixOffset.value(),
-        op.getNumHeadsQAttr(), op.getNumHeadsKVAttr(), op.getQTransposedAttr(),
+        newValues, preSoftmaxInputs, maybeNewLastValidKVIndex.value(),
+        maybeNewPrefixOffset.value(), op.getNumHeadsQAttr(),
+        op.getNumHeadsKVAttr(), op.getQTransposedAttr(),
         op.getKTransposedAttr(), op.getVTransposedAttr(),
         op.getOTransposedAttr(), op.getCausalAttr(),
         rewriter.getI32IntegerAttr(splitKVFromQ),
