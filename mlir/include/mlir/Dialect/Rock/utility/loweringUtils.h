@@ -58,6 +58,33 @@ FailureOr<ArrayAttr> getLoadRegsAsTileViews(OpBuilder &b, Location loc,
                                             int64_t kPerBlock,
                                             int64_t dPerBlock, bool isKFirst);
 
+/// Whether DetectFlashDecoding accepts this splitKV value (a power of 2).
+/// TosaToRock uses the same rule to decide whether the KV split will be
+/// removed, so keep the two in sync by sharing this function.
+inline bool isSupportedSplitKV(int64_t splitKV) {
+  return splitKV > 0 && (splitKV & (splitKV - 1)) == 0;
+}
+
+/// Marks a tosa.select that implements the KV-cache (last valid index) mask
+/// inside a rock.attention preSoftmax body. Set by TosaToRock when the KV split
+/// is still visible; DetectFlashDecoding removes the select when it removes the
+/// split (the peeled bound takes over), and keeps it otherwise.
+inline constexpr llvm::StringLiteral kKVMaskSelectAttr = "rock.kv_mask_select";
+
+/// Marks a rock.attention op whose lastValidKVIndex was peeled while the KV
+/// split was still visible. The peeled bound is only correct if the split is
+/// removed. DetectFlashDecoding keeps it in that case and clears it otherwise
+/// (the masked select in the body then does the work on global positions).
+inline constexpr llvm::StringLiteral kTentativeKVPeelAttr =
+    "rock.tentative_kv_peel";
+
+/// Marks a rock.attention op whose causal mask (the `causal` and
+/// `causalLookBack` attributes) was peeled tentatively with the KV bound. Same
+/// rules as kTentativeKVPeelAttr: kept if the split is removed, cleared
+/// otherwise.
+inline constexpr llvm::StringLiteral kTentativeCausalAttr =
+    "rock.tentative_causal";
+
 // Return true if this shaped type will occupy more than 4 GB (2 ^ 32 bytes)
 // in memory.
 bool is4GBMemoryType(ShapedType type);
