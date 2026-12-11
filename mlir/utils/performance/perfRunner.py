@@ -1703,12 +1703,14 @@ class GemmConfiguration(PerfConfiguration):
             raise ValueError(
                 f"Invalid scale_b_dtype: {scale_b_dtype}. Must be one of {DATA_TYPES_GEMM_SCALES}")
 
-        # rocmlir-gen's default block is 32, which the E4M3 verifier rejects.
+        # E4M3 scales work at block 16 (v_wmma_scale16) or 32 (v_wmma_scale).
+        # Keys from before block 32 was allowed may omit the block size; those
+        # were tuned at 16, so keep that instead of rocmlir-gen's default 32.
         if scale_a_dtype == 'f8E4M3FN' or scale_b_dtype == 'f8E4M3FN':
             if quant_block_size is None:
                 quant_block_size = 16
-            elif quant_block_size != 16:
-                raise ValueError("f8E4M3FN scales require quantBlockSize 16")
+            elif quant_block_size not in (16, 32):
+                raise ValueError("f8E4M3FN scales require quantBlockSize 16 or 32")
 
         self.datatype = dtype
         self.out_dtype = out_dtype

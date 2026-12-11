@@ -440,6 +440,22 @@ TEST(AmdArchDbTest, MatrixAccelScaledWmma) {
                                e.f8e8m0, /*quantBlockSize=*/16),
             MatrixAccelKind::ScaledWMMA);
 
+  // E4M3 scales use the same type pairs at both block sizes: v_wmma_scale
+  // (block 32) has the scale-format field too.
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f4e2m1fn, e.f8e4m3fn,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f4e2m1fn, e.f8e8m0,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f4e2m1fn, e.f8e5m2, e.f8e4m3fn,
+                               e.f8e8m0, /*quantBlockSize=*/32),
+            MatrixAccelKind::ScaledWMMA);
+  // An E4M3 scale on an f8 operand is illegal at block 32 as at block 16.
+  EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn, e.f8e4m3fn,
+                               e.f8e4m3fn, /*quantBlockSize=*/32),
+            MatrixAccelKind::None);
+
   // Without scales, F8 on gfx1250 falls back to regular WMMA
   EXPECT_EQ(getMatrixAccelKind("gfx1250", e.f8e4m3fn, e.f8e4m3fn),
             MatrixAccelKind::WMMA);
@@ -711,6 +727,21 @@ TEST(AmdArchDbTest, ArchSupportsScaledGemm) {
 TEST(AmdArchDbTest, ArchSupportsScaledGemmWithTriple) {
   EXPECT_TRUE(archSupportsScaledGemm("amdgcn-amd-amdhsa:gfx950"));
   EXPECT_FALSE(archSupportsScaledGemm("amdgcn-amd-amdhsa:gfx942"));
+}
+
+// --- archSupportsE4M3BlockScales ---
+//
+// Only gfx1250 scaled WMMA takes f8E4M3FN scales. gfx950 has scaled MFMA, but
+// it reads every scale as E8M0.
+
+TEST(AmdArchDbTest, ArchSupportsE4M3BlockScales) {
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx942"));  // CDNA3
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx950"));  // CDNA4 (E8M0 only)
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx1100")); // RDNA3
+  EXPECT_FALSE(archSupportsE4M3BlockScales("gfx1201")); // RDNA4 (no ScaledWMMA)
+  EXPECT_TRUE(archSupportsE4M3BlockScales("gfx1250"));  // GFX1250 (ScaledWMMA)
+  EXPECT_TRUE(archSupportsE4M3BlockScales("amdgcn-amd-amdhsa:gfx1250"));
+  EXPECT_FALSE(archSupportsE4M3BlockScales("amdgcn-amd-amdhsa:gfx950"));
 }
 
 // --- archSupportsNonKPackedScaledInput ---

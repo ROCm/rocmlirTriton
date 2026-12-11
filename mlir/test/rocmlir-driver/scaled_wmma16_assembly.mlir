@@ -16,6 +16,13 @@
 // of a scale register an instruction reads; it varies with the tiling and is
 // optional in every pattern.
 //
+// fp4 x fp4 (cases T5 and T14) must use the 16x16 instruction, not the
+// fp4-only v_wmma_scale*_f32_32x16x128_f4: Triton's tt.dot_scaled lowering
+// always picks a 16x16 tile, and only Gluon kernels reach 32x16. The CHECK-NOT
+// lines around each COUNT-4 do not look between its four matches, so those
+// cases save the ISA with tee and run a second FileCheck whose only
+// directive is NO-32X16-NOT. That scans the whole output.
+//
 // Comments name each case "Case T<n>" rather than "T<n>:", because FileCheck
 // reads any "<prefix>:" in this file as a check directive.
 //
@@ -56,7 +63,8 @@
 // RUN:   -out_dtype f32 --scaledGemm -quantBlockSize 16 -transB=true \
 // RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
 // RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
-// RUN:   | FileCheck %s --check-prefixes=CHECK,T5
+// RUN:   | tee %t.T5 | FileCheck %s --check-prefixes=CHECK,T5
+// RUN: FileCheck %s --check-prefix=NO-32X16 --input-file=%t.T5
 
 // Case T6. f8E4M3FN x f4E2M1FN, E8M0 x E8M0 scales.
 // RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f8E4M3FN_f4E2M1FN -m 64 -n 64 -k 128 \
@@ -124,7 +132,8 @@
 // RUN:   -scale_a_dtype f8E4M3FN -scale_b_dtype f8E4M3FN \
 // RUN:   --perf_config "gemm:v1:64,64,128,1,1,4,16,1,2,0,0" \
 // RUN:   | env AMDGCN_ENABLE_DUMP=1 rocmlir-driver --kernel-pipeline=full -o /dev/null 2>&1 \
-// RUN:   | FileCheck %s --check-prefixes=CHECK,T14
+// RUN:   | tee %t.T14 | FileCheck %s --check-prefixes=CHECK,T14
+// RUN: FileCheck %s --check-prefix=NO-32X16 --input-file=%t.T14
 
 // CHECK: .amdgcn_target "amdgpu12.50-amd-amdhsa-unknown-gfx1250"
 // CHECK-NOT: v_wmma
@@ -183,3 +192,5 @@
 
 // CHECK-NOT: v_wmma
 // CHECK: s_endpgm
+
+// NO-32X16-NOT: 32x16x128_f4
