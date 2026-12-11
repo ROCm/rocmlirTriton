@@ -63,7 +63,8 @@ struct GemmOrderingTestEnv {
         /*useBufferAtomics=*/kKnobDefault,
         /*useReductionLayout=*/kKnobDefault,
         /*useOptimizeEpilogue=*/kKnobDefault,
-        /*useBf16x3ForF32=*/kKnobDefault);
+        /*useBf16x3ForF32=*/kKnobDefault,
+        /*useCuMode=*/kKnobDefault);
   }
 };
 

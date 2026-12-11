@@ -318,7 +318,8 @@ void setModuleFunctionAttributes(llvm::Module &module, bool allowFlushDenorm,
 /// Set kernel-specific function attributes.
 void setKernelAttributes(llvm::Module &module, StringRef archStr,
                          StringRef features, int numWarps, int wavesPerEU,
-                         int numCTAs, bool enableAsan, StringRef llvmFnAttrs) {
+                         int numCTAs, bool enableAsan, bool cuMode,
+                         StringRef llvmFnAttrs) {
   int waveSize = rock::getWaveSize(archStr);
   int totalThreads = numWarps * waveSize;
 
@@ -378,19 +379,31 @@ void setKernelAttributes(llvm::Module &module, StringRef archStr,
     kernelFn->addFnAttr("amdgpu-sched-strategy", "coexec");
   }
 
-  // ASan support
+  // ASan support and CU mode.
   // Only stamp `target-features` on the kernel when the caller actually has
-  // something to override with (e.g. `+xnack` for asan). Stamping an empty
-  // override causes LLVM's per-function subtarget lookup to key off a bare
-  // `"target-features"=""` attribute and silently *ignore* the TM-level
-  // `-mattr` we later set on `tmAsm` in `make_amdgcn` (which is where
-  // `-real-true16` is added for gfx11 kernels). Upstream Triton only
-  // touches `target-features` in the asan path (see
-  // `add_fn_target_feature("+xnack")` in compiler.py).
-  if (enableAsan) {
-    kernelFn->addFnAttr("target-features", features);
-    kernelFn->addFnAttr(llvm::Attribute::SanitizeAddress);
+  // something to override with (`+xnack` for asan, `+cumode` for CU mode).
+  // Stamping an empty override causes LLVM's per-function subtarget lookup to
+  // key off a bare `"target-features"=""` attribute and silently *ignore* the
+  // TM-level `-mattr`. Upstream Triton only touches `target-features` in these
+  // two cases (see `add_fn_target_feature("+xnack")` and
+  // `add_fn_target_feature("+cumode")` in compiler.py).
+  //
+  // A per-function `target-features` replaces the TM-level feature string
+  // rather than adding to it, so the kernel's string starts from `features`.
+  //
+  // `+cumode` makes the backend set the kernel descriptor's
+  // `workgroup_processor_mode` bit to 0. The caller has already checked that
+  // the architecture supports choosing (`rock::resolveCuMode`).
+  std::string kernelFeatures = features.str();
+  if (cuMode) {
+    if (!kernelFeatures.empty())
+      kernelFeatures += ",";
+    kernelFeatures += "+cumode";
   }
+  if (enableAsan || cuMode)
+    kernelFn->addFnAttr("target-features", kernelFeatures);
+  if (enableAsan)
+    kernelFn->addFnAttr(llvm::Attribute::SanitizeAddress);
 
   // Debug-only developer overrides, applied last so they win over the
   // attributes stamped above. Mirrors the experimental `llvm_fn_attrs` loop in
@@ -750,6 +763,12 @@ mlirToLLVM(ModuleOp module, llvm::LLVMContext &llvmContext,
   // compiler.py. We are handed only the feature string, so we read that
   // implication backwards and take `+xnack` as the request for asan.
   bool enableAsan = (StringRef(options.features).contains("+xnack"));
+  // Upstream Triton rejects this combination too (compiler.py:
+  // "wgp_cu_mode='cu' is not supported together with TRITON_ENABLE_ASAN").
+  if (enableAsan && options.cuMode) {
+    llvm::errs() << "CU mode is not supported together with ASan (+xnack)\n";
+    return nullptr;
+  }
   bool enableExpertScheduling =
       isExpertSchedulingEnabled(arch, options.useExpertScheduling);
   auto tm =
@@ -816,7 +835,7 @@ mlirToLLVM(ModuleOp module, llvm::LLVMContext &llvmContext,
   setModuleFunctionAttributes(*llvmModule, options.allowFlushDenorm,
                               enableExpertScheduling);
   setKernelAttributes(*llvmModule, arch, features, numWarps, options.wavesPerEU,
-                      numCTAs, enableAsan, options.llvmFnAttrs);
+                      numCTAs, enableAsan, options.cuMode, options.llvmFnAttrs);
 
   disableHighDuplicationDeviceLibInlining(*llvmModule);
 
@@ -1199,6 +1218,7 @@ public:
     options.scalarizePackedFops = scalarizePackedFops.getValue();
     options.llvmFnAttrs = llvmFnAttrs.getValue();
     options.useExpertScheduling = useExpertScheduling.getValue();
+    options.cuMode = cuMode.getValue();
 
     // Call the translation
     auto hsacoOrErr = translateTritonToHsaco(module, options);

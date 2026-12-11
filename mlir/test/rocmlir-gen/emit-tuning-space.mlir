@@ -59,6 +59,7 @@
 
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 64 -k 128 -n 64 --num_cu=256 --emit-tuning-space=quick > %t.mfma-gfx950-kpack.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 64 -k 128 -n 64 --num_cu=256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.mfma-gfx950-kpack.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MFMA-GFX950-KPACK \
 // RUN:       --implicit-check-not='kpack=2,'
@@ -73,6 +74,7 @@
 // 2^20-element per-tensor cap.)
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 256 -k 16384 -n 256 --num_cu=256 --emit-tuning-space=quick > %t.tensor-cap-mfma.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 256 -k 16384 -n 256 --num_cu=256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.tensor-cap-mfma.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-TENSOR-CAP-MFMA \
 // RUN:       --implicit-check-not='kPerBlock=16384,'
@@ -83,6 +85,7 @@
 // but the swept kPerBlock is still capped at 512.
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 8192 -head_dim_v 128 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 --emit-tuning-space=quick > %t.tensor-cap-attn.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 8192 -head_dim_v 128 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.tensor-cap-attn.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-TENSOR-CAP-ATTN \
 // RUN:       --implicit-check-not='kPerBlock=8192,'
@@ -101,6 +104,7 @@
 // brute-force range.
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 128 -head_dim_v 8192 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 --emit-tuning-space=quick > %t.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 128 -head_dim_v 8192 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-TENSOR-CAP-ATTN-V \
 // RUN:       --implicit-check-not='nPerBlockG0=256,nPerBlockG1=0,'
@@ -113,6 +117,7 @@
 // head_dim_v=8192.
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 128 -head_dim_v 8192 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 -transO --emit-tuning-space=quick > %t.transo.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=attention -t f16 -g 1 -head_dim_qk 128 -head_dim_v 8192 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 1024 -seq_len_k 1024 --num_cu=256 -transO --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.transo.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-TENSOR-CAP-ATTN-V-TRANSO \
 // RUN:       --implicit-check-not='nPerBlockG0=256,nPerBlockG1=0,'
@@ -136,6 +141,7 @@
 // LdsBlacklistPerfconfigs.inc rather than dropping the check.
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 16 -k 512 -n 256 --num_cu=256 --emit-tuning-space=quick > %t.lds-blacklist.quick 2>&1
 // RUN: rocmlir-gen --arch gfx950 --operation=gemm -t f32 -g 1 -m 16 -k 512 -n 256 --num_cu=256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.lds-blacklist.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-LDS-BLACKLIST \
 // RUN:       --implicit-check-not='gemm:mPerBlock=16,nPerBlock=256,kPerBlock=512,kpack=1,numCTAs=1,numWaves=1,matrixInstrNonkdim=16,splitKFactor=1,numStages=3,'
@@ -155,6 +161,7 @@
 
 // RUN: rocmlir-gen --arch gfx1100 --operation=gemm -t f16 -g 1 -m 256 -k 128 -n 256 --emit-tuning-space=quick > %t.wmma-gemm-kpack-f16.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1100 --operation=gemm -t f16 -g 1 -m 256 -k 128 -n 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.wmma-gemm-kpack-f16.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-WMMA-GEMM-KPACK-F16 \
 // RUN:       --implicit-check-not='kpack=2,'
@@ -164,6 +171,7 @@
 // `getAccelRangeGemmGemm`.
 // RUN: rocmlir-gen --arch gfx1100 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 32 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=quick > %t.wmma-attn-kpack.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1100 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 32 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.wmma-attn-kpack.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-WMMA-ATTN-KPACK \
 // RUN:       --implicit-check-not='kpack=2,'
@@ -182,6 +190,7 @@
 // tile to choose.
 // RUN: rocmlir-gen --arch gfx1250 --operation=gemm -t f16 -g 1 -m 256 -k 1024 -n 256 --emit-tuning-space=quick > %t.gfx1250-gemm.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1250 --operation=gemm -t f16 -g 1 -m 256 -k 1024 -n 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.gfx1250-gemm.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-GFX1250-GEMM \
 // RUN:       --implicit-check-not='{{matrixInstrNonkdim=(16|32),}}'
@@ -199,6 +208,7 @@
 // nor the CDNA-only wave counts (1, 2) are offered there.
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f16 -g 1 -m 256 -k 1024 -n 256 --emit-tuning-space=quick > %t.rdna4-gemm.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f16 -g 1 -m 256 -k 1024 -n 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.rdna4-gemm.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-RDNA4-GEMM \
 // RUN:       --implicit-check-not='{{kPerBlock=(16|512),}}' \
@@ -209,6 +219,7 @@
 // there is numStages: the CDNA space sweeps {1,2,3}, the RDNA one {1,2}.
 // RUN: rocmlir-gen --arch gfx1250 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 64 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=quick > %t.gfx1250-attn.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1250 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 64 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.gfx1250-attn.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-GFX1250-ATTN \
 // RUN:       --implicit-check-not='{{matrixInstrNonkdim=(16|32),}}'
@@ -216,6 +227,7 @@
 
 // RUN: rocmlir-gen --arch gfx1201 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 64 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=quick > %t.rdna4-attn.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1201 --operation=attention -t f16 -g 1 -head_dim_qk 32 -head_dim_v 64 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.rdna4-attn.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-RDNA4-ATTN \
 // RUN:       --implicit-check-not='numStages=3,'
@@ -238,6 +250,7 @@
 // one of {4,8,16}, no kPack, no matrix-accel instruction.
 // RUN: rocmlir-gen -p --arch gfx1100 --operation=gemm --emit-tuning-space=quick > %t.navi.quick 2>&1
 // RUN: rocmlir-gen -p --arch gfx1100 --operation=gemm --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI \
 // RUN:       --implicit-check-not='{{kPerBlock=(32|64|128|256|512),}}' \
@@ -269,6 +282,7 @@
 // `couldBePerformant` heuristic can mask the filter.
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f32 -g 1 -m 2048 -n 2048 -k 2048 --emit-tuning-space=quick > %t.no-wide-mn-gemm.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f32 -g 1 -m 2048 -n 2048 -k 2048 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.no-wide-mn-gemm.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NO-WIDE-MN-GEMM
 // CHECK-NO-WIDE-MN-GEMM-NOT: gemm:mPerBlock=128,nPerBlock=256,
@@ -289,6 +303,7 @@
 // too rather than relying on the plain-GEMM RUNs above.
 // RUN: rocmlir-gen --arch gfx1201 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=256 --in_h=32 --in_w=32 --out_channels=256 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.no-wide-mn-conv.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1201 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=256 --in_h=32 --in_w=32 --out_channels=256 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.no-wide-mn-conv.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NO-WIDE-MN-CONV
 // CHECK-NO-WIDE-MN-CONV-NOT: gemm:mPerBlock=128,nPerBlock=256,
@@ -315,6 +330,7 @@
 // so this exercises the non-accel `getRangeGemmGemm` path.
 // RUN: rocmlir-gen --arch gfx1100 --operation=attention -t f32 -g 1 -head_dim_qk 32 -head_dim_v 32 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=quick > %t.navi-attn.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1100 --operation=attention -t f32 -g 1 -head_dim_qk 32 -head_dim_v 32 -num_heads_q 1 -num_heads_kv 1 -seq_len_q 256 -seq_len_k 256 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi-attn.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI-ATTN \
 // RUN:       --implicit-check-not='kpack=2,' \
@@ -353,6 +369,7 @@
 
 // RUN: rocmlir-gen --arch gfx942 --operation=gemm -t i8 -g 1 -m 256 -k 576 -n 256 --emit-tuning-space=quick > %t.mfma-narrow-seg-i8.quick 2>&1
 // RUN: rocmlir-gen --arch gfx942 --operation=gemm -t i8 -g 1 -m 256 -k 576 -n 256 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.mfma-narrow-seg-i8.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MFMA-NARROW-SEG-I8 \
 // RUN:       --implicit-check-not='kPerBlock=18,'
@@ -362,6 +379,7 @@
 // kPerBlock: only 32/64/128 appear on WMMA (256 is capped out by K = 128).
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f16 -g 1 -m 256 -k 128 -n 256 --emit-tuning-space=quick > %t.wmma-pow2k.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1201 --operation=gemm -t f16 -g 1 -m 256 -k 128 -n 256 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.wmma-pow2k.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-WMMA-POW2K \
 // RUN:       --implicit-check-not='{{kPerBlock=(36|48|72|96|144|192),}}'
@@ -384,6 +402,7 @@
 // multiple.
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=387 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.navi-widen-conv.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=387 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi-widen-conv.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI-WIDEN-CONV \
 // RUN:       --implicit-check-not='kPerBlock=43,'
@@ -397,6 +416,7 @@
 // 16-wide tile's window).
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=387 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --fil_layout=gkyxc --in_layout=nhwgc --out_layout=nhwgk --emit-tuning-space=quick > %t.navi-widen-conv-nhwc.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=387 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --fil_layout=gkyxc --in_layout=nhwgc --out_layout=nhwgk --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi-widen-conv-nhwc.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI-WIDEN-CONV-NHWC \
 // RUN:       --implicit-check-not='{{kPerBlock=(27|43),}}'
@@ -411,6 +431,7 @@
 // for the negative run; nothing else this K admits survives rule (2).
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=2 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=7 --padding_h=1 --padding_w=3 --fil_layout=gkcyx --in_layout=nghcw --out_layout=ngkhw --emit-tuning-space=quick > %t.navi-no-widen-conv-nghcw.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f32 --groupsize=1 --batchsize=8 --in_channels=2 --in_h=32 --in_w=32 --out_channels=128 --fil_h=3 --fil_w=7 --padding_h=1 --padding_w=3 --fil_layout=gkcyx --in_layout=nghcw --out_layout=ngkhw --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi-no-widen-conv-nghcw.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI-NO-WIDEN-CONV-NGHCW \
 // RUN:       --implicit-check-not='{{kPerBlock=(21|42),}}'
@@ -427,6 +448,7 @@
 // unfiltered range would reach; 9 stays, being window-reachable.
 // RUN: rocmlir-gen --arch gfx1101 --operation=gemm -t f32 -g 1 -m 128 -k 3483 -n 128 --emit-tuning-space=quick > %t.navi-no-widen-gemm.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=gemm -t f32 -g 1 -m 128 -k 3483 -n 128 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.navi-no-widen-gemm.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-NAVI-NO-WIDEN-GEMM \
 // RUN:       --implicit-check-not='{{kPerBlock=(27|43),}}'
@@ -448,6 +470,7 @@
 // unaligned 112 is out even though it does fill them.
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f16 --groupsize=1 --batchsize=1 --in_channels=336 --in_h=24 --in_w=24 --out_channels=336 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.wmma-widen-conv.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t f16 --groupsize=1 --batchsize=1 --in_channels=336 --in_h=24 --in_w=24 --out_channels=336 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.wmma-widen-conv.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-WMMA-WIDEN-CONV \
 // RUN:       --implicit-check-not='kPerBlock=108,' \
@@ -464,6 +487,7 @@
 // instructions.
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f16 --groupsize=1 --batchsize=1 --in_channels=72 --in_h=384 --in_w=384 --out_channels=72 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.mfma-widen-conv.quick 2>&1
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f16 --groupsize=1 --batchsize=1 --in_channels=72 --in_h=384 --in_w=384 --out_channels=72 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.mfma-widen-conv.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MFMA-WIDEN-CONV \
 // RUN:       --implicit-check-not='{{kPerBlock=(27|54|108),}}'
@@ -481,6 +505,7 @@
 // window-reachable, since M = out_channels = 64 caps every window at 64.
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f8E4M3FNUZ --groupsize=1 --batchsize=1 --in_channels=32 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.mfma-widen-fp8.quick 2>&1
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f8E4M3FNUZ --groupsize=1 --batchsize=1 --in_channels=32 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.mfma-widen-fp8.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MFMA-WIDEN-FP8 \
 // RUN:       --implicit-check-not='kPerBlock=72,'
@@ -488,6 +513,7 @@
 
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f8E4M3FN --groupsize=1 --batchsize=1 --in_channels=32 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.mfma-widen-fp8-ocp.quick 2>&1
 // RUN: rocmlir-gen --arch gfx942 --operation=conv -t f8E4M3FN --groupsize=1 --batchsize=1 --in_channels=32 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.mfma-widen-fp8-ocp.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MFMA-WIDEN-FP8-OCP \
 // RUN:       --implicit-check-not='kPerBlock=144,'
@@ -502,7 +528,43 @@
 // enough for a window that reaches 144.
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t i8 --groupsize=1 --batchsize=1 --in_channels=256 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=quick > %t.wmma-align-gate.quick 2>&1
 // RUN: rocmlir-gen --arch gfx1101 --operation=conv -t i8 --groupsize=1 --batchsize=1 --in_channels=256 --in_h=20 --in_w=20 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=exhaustive 2>&1 \
+// RUN:   | grep -v 'useCuMode=1' \
 // RUN:   | grep -Fvx -f %t.wmma-align-gate.quick \
 // RUN:   | FileCheck %s --check-prefix=CHECK-WMMA-ALIGN-GATE \
 // RUN:       --implicit-check-not='{{kPerBlock=(96|108|126|192),}}'
 // CHECK-WMMA-ALIGN-GATE: gemm:{{.*kPerBlock=144,kpack=1,}}
+
+//===----------------------------------------------------------------------===//
+// useCuMode (WGP/CU wavefront execution mode)
+//===----------------------------------------------------------------------===//
+
+// `useCuMode` is a tuned parameter of the full and exhaustive spaces on
+// architectures that can run in either WGP or CU mode (LLVM `supports-wgp`,
+// i.e. RDNA): every tile is tried in both modes, the default (-1) first.
+// (The per-feature tests above filter the CU-mode configs with `grep -v`.)
+// RUN: rocmlir-gen --arch gfx1151 --operation=gemm -t f16 -g 1 -m 128 -k 1024 -n 1024 --num_cu=20 --emit-tuning-space=full | FileCheck %s --check-prefix=CHECK-CUMODE-RDNA
+// CHECK-CUMODE-RDNA: gemm:{{.*}}useBf16x3ForF32=-1,useCuMode=-1
+// CHECK-CUMODE-RDNA: gemm:{{.*}}useBf16x3ForF32=-1,useCuMode=1
+
+// RUN: rocmlir-gen --arch gfx1151 --operation=attention -t f16 -g 1 -head_dim_qk 64 -head_dim_v 64 -num_heads_q 4 -num_heads_kv 4 -seq_len_q 256 -seq_len_k 256 --num_cu=20 --emit-tuning-space=full | FileCheck %s --check-prefix=CHECK-CUMODE-ATTN
+// CHECK-CUMODE-ATTN: attn:{{.*}}useBf16x3ForF32=-1,useCuMode=-1
+// CHECK-CUMODE-ATTN: attn:{{.*}}useBf16x3ForF32=-1,useCuMode=1
+
+// RUN: rocmlir-gen --arch gfx1201 --operation=conv -t f16 --groupsize=1 --batchsize=8 --in_channels=64 --in_h=32 --in_w=32 --out_channels=64 --fil_h=3 --fil_w=3 --padding_h=1 --padding_w=1 --emit-tuning-space=full | FileCheck %s --check-prefix=CHECK-CUMODE-CONV
+// CHECK-CUMODE-CONV: gemm:{{.*}}useBf16x3ForF32=-1,useCuMode=-1
+// CHECK-CUMODE-CONV: gemm:{{.*}}useBf16x3ForF32=-1,useCuMode=1
+
+// The exhaustive space searches both modes too.
+// RUN: rocmlir-gen --arch gfx1100 --operation=gemm -t f16 -g 1 -m 128 -k 1024 -n 1024 --num_cu=96 --emit-tuning-space=exhaustive | FileCheck %s --check-prefix=CHECK-CUMODE-EXHAUSTIVE
+// CHECK-CUMODE-EXHAUSTIVE: gemm:{{.*}}useCuMode=-1
+// CHECK-CUMODE-EXHAUSTIVE: gemm:{{.*}}useCuMode=1
+
+// The Quick space is not generated: it replays the generated tables, which
+// carry no CU-mode configs yet.
+// RUN: rocmlir-gen --arch gfx1151 --operation=gemm -t f16 -g 1 -m 128 -k 1024 -n 1024 --num_cu=20 --emit-tuning-space=quick | FileCheck %s --check-prefix=CHECK-NOCU --implicit-check-not='useCuMode=1'
+
+// CDNA has no WGP mode and gfx1250 is CU-only: no CU-mode candidates.
+// RUN: rocmlir-gen --arch gfx942 --operation=gemm -t f16 -g 1 -m 128 -k 1024 -n 1024 --num_cu=304 --emit-tuning-space=full | FileCheck %s --check-prefix=CHECK-NOCU --implicit-check-not='useCuMode=1'
+// RUN: rocmlir-gen --arch gfx1250 --operation=gemm -t f16 -g 1 -m 128 -k 1024 -n 1024 --num_cu=256 --emit-tuning-space=full | FileCheck %s --check-prefix=CHECK-NOCU --implicit-check-not='useCuMode=1'
+
+// CHECK-NOCU: gemm:
