@@ -167,7 +167,8 @@ def RockLowerNonGemmToBlockwisePass
 
     Both kinds of kernel are tiled over the same canonical `M x N` view: `M`
     rows of the reduced tensor by the reduced extent `N` when there is a
-    reduce, and `1 x totalElements` when there is not. The schedule is the
+    reduce, and `1 x totalElements` when there is not, or rows of the length
+    that makes a transposed input contiguous down a column. The schedule is the
     tile shape `rowsPerBlock x colsPerBlock` recorded in the function's
     `rock.nongemm_params`, which the pass fills in when the function does not
     carry one and validates rather than overrides when it does.
@@ -176,7 +177,9 @@ def RockLowerNonGemmToBlockwisePass
     derives the blocked layout of the load from it, and that layout is what
     decides whether a reduction combines inside a thread, across the lanes of
     a wave, or across waves through LDS. A map has no such combine to pay
-    for, which is why its `rowsPerBlock` is always 1.
+    for, which is why its `rowsPerBlock` is 1 unless it reads an input through
+    a transpose: then the tile is 2-D, with that input contiguous along its
+    rows and the result along its columns.
 
     The one structural difference between the two is where the index of a
     chunk of `N` comes from. A reduction has to accumulate its chunks in one

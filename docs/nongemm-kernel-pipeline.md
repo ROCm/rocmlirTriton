@@ -30,11 +30,15 @@ Both are tiled over the same canonical `M x N` view:
 | --- | --- | --- |
 | reduction | rows of the reduced tensor, leading axes merged | the reduced extent |
 | map | `1` | total elements |
+| map reading a transposed input | total elements / row length | the row length |
 
 so one schedule covers both. A map has `M == 1`, which hands it
 `rowsPerBlock == 1` through the ordinary clamp rather than through a special
 case: with no cross-lane combine to pay for, rows buy a map nothing and only
 cap the vector width each thread loads with.
+
+The exception is a map that reads an input through a transpose; see
+[a map with a transposed input](#a-map-with-a-transposed-input).
 
 The one structural difference is **where the index of a chunk of `N` comes
 from**. A reduction has to accumulate its chunks in one workgroup to keep a
@@ -105,6 +109,42 @@ doing more, so it stops at `budget`.
 
 A small kernel shrinks rather than pads: 12 elements gives `C = 16`, not a full
 tile with 1012 masked lanes.
+
+### A map with a transposed input
+
+A flat tile walks the result in row-major order. An input read through a
+transpose is strided along that walk: the tile touches one cache line per
+element, and with no contiguity in the pointer every load is a scalar.
+
+`chooseMapRowLength` looks for such an input, one whose contiguous run is
+shorter than the flat tile, and finds the step of the flat index that moves
+its buffer offset on by one run. That step is the row length: viewed as
+`M x N` rows of it, the input is contiguous down a column while the result is
+contiguous along a row. Inputs that want different row lengths are settled by
+the bytes they read; a broadcast input has no say.
+
+The map is then tiled `R x C` over that view, with the grid covering both
+axes:
+```
+cap      = elementBitWidth >= 32 ? 32 : 64
+C        = min(nextPow2(N), cap)
+R        = clamp(nextPow2(cap * cap / C), 1, nextPow2(M))
+gridSize = ceil(M / R) * ceil(N / C)
+```
+The tile has a fixed area rather than `budget`, chosen by measurement: what
+costs here is the number of workgroups and the LDS round trip, not the width
+of one load. A `rock.nongemm_params` pinned to `rowsPerBlock = 1` keeps the
+flat tile.
+
+Nothing else changes. `tritongpu-coalesce` reads the contiguity of each
+pointer and gives the transposed load a blocked layout along the rows and the
+store one along the columns, and the `ttg.convert_layout` between them is the
+transpose, done through LDS one tile at a time.
+
+The rows group the dimensions the input was flattened from, rather than
+splitting its flat index again: an `Unmerge` straight after a `Merge` leaves a
+division in the index, which hides the pointer's divisibility from
+`tritongpu-coalesce` and puts the scalar loads back.
 
 ### `C` first, then `R` — and why that order matters
 
@@ -217,13 +257,15 @@ A view below the reduce stays, since a reduce is not a fusion op; see
    and the fusion ops, which the loop form has to move into the loop body.
 3. **Schedule**: fill or validate `rock.nongemm_params`; set `rock.grid_size`.
 4. **Canonicalize**: a reduction views each leaf as 2-D `M x N` and pads to
-   `gridSize*R x numIters*C`; a map flattens to 1-D and pads to `gridSize*C`.
+   `gridSize*R x numIters*C`; a map flattens to 1-D and pads to `gridSize*C`,
+   or, with a transposed input, views each leaf as rows and pads both axes.
 5. **Emit**: `tt.get_program_id`, the tile views, a `load_marker` per leaf with
    `propagateOutputType` retyping the fusion chain onto the tile, the optional
    `scf.for`, the optional `rock.blockwise_reduce`, and a `store_marker`.
    A map's load is streamed (`cs`) only when the input reads each element
-   once and is contiguous over the tile; a transposed or broadcast input
-   shares its cache lines between workgroups and keeps them cached.
+   once and is contiguous over the tile; a broadcast input, and every input
+   of a 2-D tile, shares its cache lines between workgroups and keeps them
+   cached.
 
 Padding needs no extra work: `createMaskFillValue` in
 `PreserveMaskedLoadSemantics` already fills masked lanes with zero for sum
@@ -316,7 +358,9 @@ of this.
   grid for long rows, short rows, f16, both axes padded, rank 3, pre-reduce
   fusion, a broadcast along the reduced axis, a pinned `params`, the looped
   forms, and the map cases (grid-tiled, padded, flattened, widest-type sized,
-  two outputs, an output and its transpose, outputs of different sizes).
+  two outputs, an output and its transpose, outputs of different sizes, and
+  the 2-D tile of a transposed input: its views, padding, 16-bit tile, the
+  vote between inputs, and two outputs of one size or of two).
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_cache.mlir` — the
   cache modifier of a map's loads: transposed, broadcast, contiguous, padded.
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_invalid.mlir` — every
@@ -343,9 +387,14 @@ a workgroup is 128 threads and the heuristic spends the difference on rows):
 | `nongemm-add-map` | 1 | `1 x 64` | no |
 | `nongemm-mul-relu-map` | 1 | `1 x 64` | no |
 | `nongemm-tanh-map` | 1 | `1 x 64` | no |
-| `nongemm-transpose-map` | 1 | `1 x 512` | no |
-| `nongemm-two-outputs-map` | 1 | `1 x 512` | no |
+| `nongemm-transpose-map` | 2 | `8 x 32` | no |
+| `nongemm-transpose-padded-map` | 4 | `32 x 32` | no |
+| `nongemm-transpose-broadcast-f16-map` | 12 | `64 x 64` | no |
+| `nongemm-transpose-two-layouts-map` | 25 | `16 x 32` | no |
+| `nongemm-transpose-i8-map` | 3 | `64 x 64` | no |
+| `nongemm-two-outputs-map` | 1 | `32 x 16` | no |
 | `nongemm-two-sizes-map` | 16 | `1 x 1024` | no |
+| `nongemm-two-sizes-transpose-map` | 16 | `32 x 32` | no |
 | `nongemm-add-sum` | 2 | `2 x 512` | no |
 | `nongemm-broadcast-sub-sum` | 4 | `2 x 512` | no |
 | `nongemm-reshape-add-sum` | 4 | `8 x 128` | no |
