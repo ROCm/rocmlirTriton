@@ -188,10 +188,11 @@ def RockLowerNonGemmToBlockwisePass
     loop.
 
     This pass only accepts what it can lower correctly and emits an error for
-    everything else: one `rock.store`, at most one `rock.reduce`, and if
-    there is one, a `sum` over the last axis of a statically shaped tensor,
+    everything else: at most one `rock.reduce`, and if there is one, a single
+    `rock.store` and a `sum` over the last axis of a statically shaped tensor,
     with no elementwise op between it and its store and inputs contiguous
-    along the reduced axis.
+    along the reduced axis. A map may have several stores: one grid, sized by
+    the largest, serves them all.
   }];
   let dependentDialects = ["rock::RockDialect", "arith::ArithDialect",
                            "func::FuncDialect", "scf::SCFDialect",

@@ -366,3 +366,80 @@ func.func @broadcast_along_reduced_axis(%arg0: tensor<2048xf32>, %arg1: tensor<4
   %2 = rock.store %1 to %out by set : tensor<4xf32> -> tensor<4xf32> to tensor<4xf32>
   return %2 : tensor<4xf32>
 }
+
+// -----
+
+// Two outputs of one size share the grid, the tile and the load of the input
+// they both read; each gets its own store marker and padded destination.
+// CHECK-LABEL: func.func @map_two_outputs
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK: %[[BID:.*]] = tt.get_program_id x
+// CHECK: %[[A:.*]] = rock.load_marker %arg0 {{.*}}[%[[BID]]] {{.*}} -> tensor<1024xf32>
+// CHECK-NOT: rock.load_marker
+// CHECK-DAG: %[[ABS:.*]] = math.absf %[[A]] : tensor<1024xf32>
+// CHECK-DAG: %[[EXP:.*]] = math.exp %[[A]] : tensor<1024xf32>
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker %[[ABS]] {{.*}}[%[[BID]]] : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker %[[EXP]] {{.*}}[%[[BID]]] : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %arg1
+// CHECK-DAG: rock.store %[[SM1]] to %arg2
+func.func @map_two_outputs(%arg0: tensor<4096xf32>, %d0: tensor<4096xf32>, %d1: tensor<4096xf32>)
+    -> (tensor<4096xf32>, tensor<4096xf32>) attributes {rock.kernel, rock.nongemm} {
+  %0 = math.absf %arg0 : tensor<4096xf32>
+  %1 = math.exp %arg0 : tensor<4096xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  return %2, %3 : tensor<4096xf32>, tensor<4096xf32>
+}
+
+// -----
+
+// A value and its transpose differ in shape but not in size, which is all
+// one grid over the flattened elements asks for. Each destination is
+// flattened through its own shape.
+#swap_out = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["col", "row"] at [0, 1] -> ["col", "row"] at [1, 0]>] bounds = [128, 32] -> [32, 128]>
+
+// CHECK-LABEL: func.func @map_output_and_its_transpose
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK-DAG: %[[D0:.*]] = rock.transform %arg1 by {{.*}}Merge{32, 128}
+// CHECK-DAG: %[[D1:.*]] = rock.transform %arg2 by {{.*}}Merge{128, 32}
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %[[D0]]
+// CHECK-DAG: rock.store %[[SM1]] to %[[D1]]
+func.func @map_output_and_its_transpose(%arg0: tensor<32x128xf32>, %d0: tensor<32x128xf32>, %d1: tensor<128x32xf32>)
+    -> (tensor<32x128xf32>, tensor<128x32xf32>) attributes {rock.kernel, rock.nongemm} {
+  %t = rock.transform %arg0 by #swap_out : tensor<32x128xf32> to tensor<128x32xf32>
+  %0 = math.absf %arg0 : tensor<32x128xf32>
+  %1 = math.absf %t : tensor<128x32xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<32x128xf32> -> tensor<32x128xf32> to tensor<32x128xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<128x32xf32> -> tensor<128x32xf32> to tensor<128x32xf32>
+  return %2, %3 : tensor<32x128xf32>, tensor<128x32xf32>
+}
+
+// -----
+
+// Outputs of different sizes still share one grid, sized by the largest. The
+// smaller one and its inputs are padded out to the same 4096 elements, so
+// the padding masks its loads and its store down to the 256 it has: the
+// first block writes them and the other three write nothing.
+// CHECK-LABEL: func.func @map_outputs_of_different_sizes
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK-SAME: colsPerBlock = 1024
+// CHECK-DAG: %[[SMALL_IN:.*]] = rock.transform %arg0 by {{.*}}Pad{0, 3840}{{.*}} : tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: %[[SMALL_OUT:.*]] = rock.transform %arg2 by {{.*}}Pad{0, 3840}{{.*}} : tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: rock.load_marker %[[SMALL_IN]] {{.*}} : tensor<4096xf32> -> tensor<1024xf32>
+// CHECK-DAG: rock.load_marker %arg1 {{.*}} : tensor<4096xf32> -> tensor<1024xf32>
+// CHECK-DAG: %[[ABS:.*]] = math.absf {{.*}} : tensor<1024xf32>
+// CHECK-DAG: %[[EXP:.*]] = math.exp {{.*}} : tensor<1024xf32>
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker %[[ABS]] {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker %[[EXP]] {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %[[SMALL_OUT]] by set : tensor<4096xf32> -> tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM1]] to %arg3 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+func.func @map_outputs_of_different_sizes(%arg0: tensor<256xf32>, %arg1: tensor<4096xf32>, %d0: tensor<256xf32>, %d1: tensor<4096xf32>)
+    -> (tensor<256xf32>, tensor<4096xf32>) attributes {rock.kernel, rock.nongemm} {
+  %0 = math.absf %arg0 : tensor<256xf32>
+  %1 = math.exp %arg1 : tensor<4096xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<256xf32> -> tensor<256xf32> to tensor<256xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  return %2, %3 : tensor<256xf32>, tensor<4096xf32>
+}
