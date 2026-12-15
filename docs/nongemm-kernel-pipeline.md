@@ -217,6 +217,9 @@ A view below the reduce stays, since a reduce is not a fusion op; see
 5. **Emit**: `tt.get_program_id`, the tile views, a `load_marker` per leaf with
    `propagateOutputType` retyping the fusion chain onto the tile, the optional
    `scf.for`, the optional `rock.blockwise_reduce`, and a `store_marker`.
+   A map's load is streamed (`cs`) only when the input reads each element
+   once and is contiguous over the tile; a transposed or broadcast input
+   shares its cache lines between workgroups and keeps them cached.
 
 Padding needs no extra work: `createMaskFillValue` in
 `PreserveMaskedLoadSemantics` already fills masked lanes with zero for sum
@@ -309,6 +312,8 @@ of this.
   grid for long rows, short rows, f16, both axes padded, rank 3, pre-reduce
   fusion, a broadcast along the reduced axis, a pinned `params`, the looped
   forms, and the map cases (grid-tiled, padded, flattened, widest-type sized).
+- `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_cache.mlir` — the
+  cache modifier of a map's loads: transposed, broadcast, contiguous, padded.
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_invalid.mlir` — every
   diagnostic: non-last axis, a `max` reduction, post-reduce fusion, a bad
   pinned `params`, a transposed input, two stores, a copy-only map, and a view

@@ -487,6 +487,30 @@ traceReduceToStore(Value reduced, Operation *errorOp,
   return found;
 }
 
+/// The cache modifier for the load of `flat`, a map's input before padding.
+/// Streaming (`cs`) keeps the loaded lines out of the caches, which is only
+/// right when no other workgroup wants them: the input must read each element
+/// once and be contiguous over the whole tile. A transposed or broadcast
+/// input shares its cache lines between workgroups, and streaming it
+/// refetches them every time.
+static rock::CacheModifier mapLoadCacheModifier(Value flat, int64_t tileSize) {
+  SmallVector<TransformMapAttr> transforms;
+  auto [underlying, _] = untransform(flat, transforms);
+  if (!isa<BlockArgument>(underlying))
+    return rock::CacheModifier::NONE;
+  FailureOr<bool> nonInjective = isInputNonInjective(flat);
+  if (failed(nonInjective) || *nonInjective)
+    return rock::CacheModifier::NONE;
+  int64_t numElems = cast<RankedTensorType>(flat.getType()).getDimSize(0);
+  // The length of the contiguous run from the start of the view;
+  // `ignoreDataType` lifts the cap of one 128-bit load on it.
+  int64_t contiguous = getMaxVectorization(flat, /*dim=*/0, std::nullopt,
+                                           /*ignoreDataType=*/true)
+                           .max;
+  return contiguous >= std::min(tileSize, numElems) ? rock::CacheModifier::CS
+                                                    : rock::CacheModifier::NONE;
+}
+
 /// The element type the tile is sized against: the widest of everything the
 /// kernel touches. A thread wants `128 / elementBits` elements for a
 /// full-width load, and sizing to the widest type keeps the register
@@ -797,15 +821,16 @@ LogicalResult RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
   ArrayAttr tileView = buildFlatTileView(b, loc, gridSize, tileSize);
 
   for (Value leaf : leaves) {
-    Value padded = flattenAndPad(b, loc, leaf, paddedSize, bidOp);
+    Value flat = flattenAndPad(b, loc, leaf, numElements, bidOp);
+    Value padded = flattenAndPad(b, loc, flat, paddedSize, bidOp);
     auto tileType = RankedTensorType::get(
         {tileSize}, cast<RankedTensorType>(leaf.getType()).getElementType());
 
     OpBuilder::InsertionGuard guard(b);
     setInsertionPointForViewOf(b, padded, bidOp);
-    auto loadMarker =
-        LoadMarkerOp::create(b, loc, tileType, padded, tileView,
-                             ValueRange{bid}, rock::CacheModifier::CS);
+    auto loadMarker = LoadMarkerOp::create(
+        b, loc, tileType, padded, tileView, ValueRange{bid},
+        mapLoadCacheModifier(flat, tileSize));
     propagateOutputType(leaf, loadMarker.getResult());
   }
 
