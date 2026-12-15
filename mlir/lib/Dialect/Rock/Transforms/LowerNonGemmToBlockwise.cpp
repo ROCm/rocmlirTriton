@@ -77,7 +77,8 @@ private:
   LogicalResult lowerReduce(func::FuncOp func, ReduceOp reduceOp,
                             StoreOp storeOp);
   /// Tile a kernel that is a pure map, gridding over the flattened elements.
-  LogicalResult lowerMap(func::FuncOp func, StoreOp storeOp);
+  /// One grid, sized by the largest output, serves every store.
+  LogicalResult lowerMap(func::FuncOp func, ArrayRef<StoreOp> stores);
 
   /// Lanes per wave, from the `arch` option or from the kernel's `rock.arch`.
   int64_t waveSize = 0;
@@ -761,42 +762,54 @@ LogicalResult RockLowerNonGemmToBlockwisePass::lowerReduce(
   return success();
 }
 
-LogicalResult RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
-                                                        StoreOp storeOp) {
-  Value root = storeOp.getSource();
-  auto rootType = dyn_cast<RankedTensorType>(root.getType());
-  if (!rootType || !rootType.hasStaticShape())
-    return storeOp.emitError(
-        "the stored value of a nongemm kernel must be a statically shaped "
-        "tensor");
-  // `rock-regularize-nongemm` pushes every view down to the leaves, so what
-  // is left above the store is the elementwise graph itself. A view here
-  // means the kernel is a plain copy, which has no tile to choose and no
-  // fusion op to hang a marker on.
-  Operation *rootOp = root.getDefiningOp();
-  if (!rootOp || !isFusionOp(rootOp))
-    return storeOp.emitError(
-        "a nongemm kernel with no reduce must compute its stored value with "
-        "at least one elementwise op");
-
+LogicalResult
+RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
+                                          ArrayRef<StoreOp> stores) {
+  StoreOp storeOp = stores.front();
   llvm::SetVector<Value> leaves;
-  llvm::SetVector<Operation *> chainOps;
-  if (failed(collectInputs(root, storeOp, leaves, chainOps)))
-    return failure();
-  for (Value leaf : leaves) {
-    auto leafType = cast<RankedTensorType>(leaf.getType());
-    if (leafType.getShape() != rootType.getShape())
-      return storeOp.emitError("every input of a nongemm kernel must have the "
+  SmallVector<Value> roots;
+  int64_t numElements = 0;
+  for (StoreOp store : stores) {
+    Value root = store.getSource();
+    auto rootType = dyn_cast<RankedTensorType>(root.getType());
+    if (!rootType || !rootType.hasStaticShape())
+      return store.emitError(
+          "the stored value of a nongemm kernel must be a statically shaped "
+          "tensor");
+    // `rock-regularize-nongemm` pushes every view down to the leaves, so what
+    // is left above the store is the elementwise graph itself. A view here
+    // means the kernel is a plain copy, which has no tile to choose and no
+    // fusion op to hang a marker on.
+    Operation *rootOp = root.getDefiningOp();
+    if (!rootOp || !isFusionOp(rootOp))
+      return store.emitError(
+          "a nongemm kernel with no reduce must compute its stored value with "
+          "at least one elementwise op");
+    // The tile and the grid are chosen once, over the flattened elements of
+    // the largest output. A smaller one is padded out to that space and so
+    // masked down to its own elements, which the first blocks write.
+    numElements = std::max(numElements, rootType.getNumElements());
+    roots.push_back(root);
+
+    llvm::SetVector<Value> rootLeaves;
+    llvm::SetVector<Operation *> chainOps;
+    if (failed(collectInputs(root, store, rootLeaves, chainOps)))
+      return failure();
+    for (Value leaf : rootLeaves) {
+      auto leafType = cast<RankedTensorType>(leaf.getType());
+      if (leafType.getShape() != rootType.getShape())
+        return store.emitError("every input of a nongemm kernel must have the "
                                "shape of its result, got ")
-             << leafType << " for " << rootType;
+               << leafType << " for " << rootType;
+    }
+    leaves.insert(rootLeaves.begin(), rootLeaves.end());
   }
 
   // A map has no reduced axis, so its canonical view is one row holding every
   // element: the whole tile budget goes to the columns, and `rowsPerBlock`
   // falls out of the schedule as 1.
-  int64_t numElements = rootType.getNumElements();
   SmallVector<Value> sizedBy(leaves.begin(), leaves.end());
-  sizedBy.push_back(root);
+  sizedBy.append(roots);
   FailureOr<NonGemmParamsAttr> maybeParams =
       resolveParams(func, storeOp, /*hasReduce=*/false,
                     widestElementType(sizedBy), /*numRows=*/1, numElements);
@@ -821,10 +834,11 @@ LogicalResult RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
   ArrayAttr tileView = buildFlatTileView(b, loc, gridSize, tileSize);
 
   for (Value leaf : leaves) {
-    Value flat = flattenAndPad(b, loc, leaf, numElements, bidOp);
+    auto leafType = cast<RankedTensorType>(leaf.getType());
+    Value flat = flattenAndPad(b, loc, leaf, leafType.getNumElements(), bidOp);
     Value padded = flattenAndPad(b, loc, flat, paddedSize, bidOp);
-    auto tileType = RankedTensorType::get(
-        {tileSize}, cast<RankedTensorType>(leaf.getType()).getElementType());
+    auto tileType =
+        RankedTensorType::get({tileSize}, leafType.getElementType());
 
     OpBuilder::InsertionGuard guard(b);
     setInsertionPointForViewOf(b, padded, bidOp);
@@ -834,14 +848,17 @@ LogicalResult RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
     propagateOutputType(leaf, loadMarker.getResult());
   }
 
-  b.setInsertionPoint(storeOp);
-  auto paddedResultType =
-      RankedTensorType::get({paddedSize}, rootType.getElementType());
-  auto storeMarker = StoreMarkerOp::create(
-      b, loc, paddedResultType, storeOp.getSource(), tileView, ValueRange{bid});
-  storeOp.getSourceMutable().assign(storeMarker.getResult());
-  storeOp.getDestMutable().assign(
-      flattenAndPad(b, loc, storeOp.getDest(), paddedSize, bidOp));
+  for (StoreOp store : stores) {
+    Value root = store.getSource();
+    b.setInsertionPoint(store);
+    auto paddedResultType = RankedTensorType::get(
+        {paddedSize}, cast<RankedTensorType>(root.getType()).getElementType());
+    auto storeMarker = StoreMarkerOp::create(
+        b, store.getLoc(), paddedResultType, root, tileView, ValueRange{bid});
+    store.getSourceMutable().assign(storeMarker.getResult());
+    store.getDestMutable().assign(
+        flattenAndPad(b, store.getLoc(), store.getDest(), paddedSize, bidOp));
+  }
   return success();
 }
 
@@ -858,12 +875,19 @@ void RockLowerNonGemmToBlockwisePass::runOnOperation() {
     return signalPassFailure();
   }
 
-  // One output per kernel: a second one would want a grid of its own, since
-  // nothing says two results have the same shape.
   SmallVector<StoreOp> stores;
   func.walk([&](StoreOp op) { stores.push_back(op); });
-  if (stores.size() != 1) {
-    func.emitError("a nongemm kernel must hold exactly one rock.store, found ")
+  if (stores.empty()) {
+    func.emitError("a nongemm kernel must hold at least one rock.store");
+    return signalPassFailure();
+  }
+  // A reduction has one output. A second store could only hold the reduced
+  // result again, a value from before the reduction, which is a different
+  // size and so wants a grid of its own, or one computed from the result,
+  // which is post-reduce fusion.
+  if (!reduceOps.empty() && stores.size() != 1) {
+    func.emitError("a nongemm kernel with a rock.reduce must hold exactly one "
+                   "rock.store, found ")
         << stores.size();
     return signalPassFailure();
   }
@@ -885,7 +909,7 @@ void RockLowerNonGemmToBlockwisePass::runOnOperation() {
   waveSize = rock::getWaveSize(archName);
 
   LogicalResult result =
-      reduceOps.empty() ? lowerMap(func, stores.front())
+      reduceOps.empty() ? lowerMap(func, stores)
                         : lowerReduce(func, reduceOps.front(), stores.front());
   if (failed(result))
     return signalPassFailure();

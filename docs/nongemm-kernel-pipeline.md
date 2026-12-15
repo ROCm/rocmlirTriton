@@ -11,7 +11,10 @@ were one thing.
 
 ## Scope
 
-- One output: exactly one `rock.store`.
+- One output for a reduction. A map may have several: one grid over the
+  flattened elements of the largest serves them all, whatever their shapes,
+  and a smaller output is padded out to it, which masks its loads and its
+  store down to the elements it has.
 - At most one `rock.reduce`, and it must be last: only views may stand between
   it and the store.
 - `reduce_sum` only, over the last axis, with static shapes.
@@ -203,11 +206,12 @@ A view below the reduce stays, since a reduce is not a fusion op; see
 
 ### `rock-lower-nongemm-to-blockwise`
 
-1. **Legality**, all hard errors rather than silent bail-outs: one
-   `rock.store`; at most one `rock.reduce`; for a reduction, `sum`, last axis,
-   static shapes, nothing but views between it and the store, and every leaf
-   contiguous or broadcast along the reduced axis; for a map, at least one
-   elementwise op (a pure copy has no tile to choose and no op to retype).
+1. **Legality**, all hard errors rather than silent bail-outs: at most one
+   `rock.reduce`; for a reduction, one `rock.store`, `sum`, last axis, static
+   shapes, nothing but views between it and the store, and every leaf
+   contiguous or broadcast along the reduced axis; for a map, every store
+   computed by at least one elementwise op (a pure copy has no tile to choose
+   and no op to retype).
 2. **Leaves and chain**: one backward walk from the store source collects the
    top of each input's transform chain, which becomes a `rock.load_marker`,
    and the fusion ops, which the loop form has to move into the loop body.
@@ -311,13 +315,14 @@ of this.
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise.mlir` — the tile and
   grid for long rows, short rows, f16, both axes padded, rank 3, pre-reduce
   fusion, a broadcast along the reduced axis, a pinned `params`, the looped
-  forms, and the map cases (grid-tiled, padded, flattened, widest-type sized).
+  forms, and the map cases (grid-tiled, padded, flattened, widest-type sized,
+  two outputs, an output and its transpose, outputs of different sizes).
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_cache.mlir` — the
   cache modifier of a map's loads: transposed, broadcast, contiguous, padded.
 - `Dialect/Rock/lowering_rock_lower_nongemm_to_blockwise_invalid.mlir` — every
   diagnostic: non-last axis, a `max` reduction, post-reduce fusion, a bad
-  pinned `params`, a transposed input, two stores, a copy-only map, and a view
-  below the reduce that reorders or pads.
+  pinned `params`, a transposed input, two stores on a reduction, no store at
+  all, a copy-only map, and a view below the reduce that reorders or pads.
 - `Dialect/Rock/rock-nongemm-pipeline-{map,reduce,matrix}.mlir` — end to end to
   TTIR, including the mixed graph this kernel type exists for.
 - `rocmlir-driver/pipelines.mlir` — the pass list `--nongemm` builds.
@@ -339,6 +344,8 @@ a workgroup is 128 threads and the heuristic spends the difference on rows):
 | `nongemm-mul-relu-map` | 1 | `1 x 64` | no |
 | `nongemm-tanh-map` | 1 | `1 x 64` | no |
 | `nongemm-transpose-map` | 1 | `1 x 512` | no |
+| `nongemm-two-outputs-map` | 1 | `1 x 512` | no |
+| `nongemm-two-sizes-map` | 16 | `1 x 1024` | no |
 | `nongemm-add-sum` | 2 | `2 x 512` | no |
 | `nongemm-broadcast-sub-sum` | 4 | `2 x 512` | no |
 | `nongemm-reshape-add-sum` | 4 | `8 x 128` | no |
