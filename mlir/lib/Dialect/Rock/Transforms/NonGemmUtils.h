@@ -69,6 +69,11 @@ bool hasReduce(func::FuncOp funcOp);
 /// keep a single writer per output. A map has `numRows == 1`, so the clamp
 /// hands it `rowsPerBlock == 1` with no special case: with no cross-lane
 /// combine to pay for, rows buy nothing and only cap the vector width.
+///
+/// The exception is a map that reads an input through a transpose, which
+/// passes `numRows > 1`: it gets a tile of fixed area, 32 x 32 for elements
+/// of 32 bits or more and 64 x 64 below that, with the columns clamped to the
+/// view and the rows taking up what a narrow view leaves.
 NonGemmParamsAttr chooseNonGemmParams(MLIRContext *ctx, Type elemType,
                                       bool hasReduce, int64_t numRows,
                                       int64_t numCols, int64_t waveSize,

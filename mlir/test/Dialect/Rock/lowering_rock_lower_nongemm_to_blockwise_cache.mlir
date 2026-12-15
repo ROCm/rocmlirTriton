@@ -5,9 +5,9 @@
 //
 // An input is streamed (CacheModifier cs) only when no other workgroup reads
 // the cache lines a tile loads: it has to read each element once and be
-// contiguous over the whole tile. A transposed input walks memory with a
-// stride and a broadcast one rereads it, so neighbouring workgroups share
-// their lines and neither is streamed.
+// contiguous over the whole tile. A broadcast input rereads memory, and a
+// transposed one makes the tile 2-D, whose rows are runs too short to keep
+// neighbouring workgroups off each other's lines, so neither is streamed.
 
 // RUN: rocmlir-opt -split-input-file -rock-lower-nongemm-to-blockwise=arch=gfx942 -mlir-print-local-scope %s | FileCheck %s
 
@@ -16,7 +16,7 @@
 #flat = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 64, d0 mod 64)> by [<Merge{64, 64} ["flat"] at [0] -> ["row", "col"] at [0, 1]>] bounds = [4096] -> [64, 64]>
 
 // CHECK-LABEL: func.func @transposed_input_is_not_streamed
-// CHECK: rock.load_marker {{.*}}{cacheModifier = #rock<CacheModifier none>} : tensor<4096xf32> -> tensor<1024xf32>
+// CHECK: rock.load_marker {{.*}}{cacheModifier = #rock<CacheModifier none>} : tensor<64x64xf32> -> tensor<32x32xf32>
 func.func @transposed_input_is_not_streamed(%arg0: tensor<4096xf32>, %dest: tensor<4096xf32>) -> tensor<4096xf32>
     attributes {rock.kernel, rock.nongemm} {
   %a = rock.transform %arg0 by #unflat : tensor<4096xf32> to tensor<64x64xf32>
