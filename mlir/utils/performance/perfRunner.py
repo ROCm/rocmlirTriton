@@ -83,7 +83,12 @@ OUTPUT_DATA_TYPES_MAP = {
     'fp8_bf8': 'f32',
     'bf8_fp8': 'f32',
     'bf8_bf8': 'f32',
-    'f4E2M1FN': 'f32'
+    'f4E2M1FN': 'f32',
+    # Mixed fp8/fp4 scaled GEMMs
+    'fp8_f4E2M1FN': 'f32',
+    'bf8_f4E2M1FN': 'f32',
+    'f4E2M1FN_fp8': 'f32',
+    'f4E2M1FN_bf8': 'f32'
 }
 # rocmlir-gen host-harness kernel repeat count (--kernel-repeats, used with -ph).
 MLIR_N_REPEATS = 100
