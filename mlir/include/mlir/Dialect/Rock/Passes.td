@@ -977,8 +977,9 @@ def RockFmaWaveSplitKPass
     pass permits FP32 reassociation and may change rounding. The dots are
     tagged with `rock.wave_split_k` so that `rock-fma-wave-split-k-layout`
     can place the warps on the split dimension, giving each group of
-    `numWarps / S` warps a 1/S share of the reduction and keeping the
-    per-thread tile unchanged. Meant for GEMMs that have no matrix
+    `numWarps / S` warps a 1/S share of the reduction. The per-thread tile
+    matches an unsplit dot with `numWarps / S` warps, not necessarily the
+    original `numWarps`-warp dot. Meant for GEMMs that have no matrix
     instruction (FP32 on RDNA), where a small M x N leaves too few waves to
     hide latency.
   }];

@@ -29,7 +29,8 @@
 //
 // and rock-fma-wave-split-k-layout (TTGIR, right after
 // convert-triton-to-tritongpu) puts the warps on dim 0 of that dot, so S warp
-// groups each reduce 1/S of K with the original per-thread tile. The pass
+// groups each reduce 1/S of K. Each group uses the per-thread tile of an
+// unsplit dot with numWarps / S warps. The pass
 // wraps the dot in ttg.convert_layout ops:
 //
 //   %a = ttg.convert_layout %a0 : #orig -> #dot_op<{opIdx = 0, parent = #S}>
