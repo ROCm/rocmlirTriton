@@ -333,9 +333,10 @@ defvar kRockCommonPerfConfigFields =
 // parameter that was added without a matching schema entry (or vice versa),
 // which would otherwise silently drop the field from the serialized form.
 class Rock_PerfConfigSchema<string prefix, dag params,
-                            list<RockPerfConfigField> tileFields> {
+                            list<RockPerfConfigField> tileFields,
+                            list<RockPerfConfigField> extraFields = []> {
   list<RockPerfConfigField> fields =
-      !listconcat(tileFields, kRockCommonPerfConfigFields);
+                  !listconcat(tileFields, kRockCommonPerfConfigFields, extraFields);
 
   list<string> keys = !foreach(f, fields, f.key);
   list<string> paramNames =
@@ -429,12 +430,14 @@ defvar kRockGemmParams = (ins "int64_t":$mPerBlock, "int64_t":$nPerBlock,
     RockKnobParameter:$useAsyncCopy, RockKnobParameter:$useBlockPingpong,
     RockKnobParameter:$useInThreadTranspose, RockKnobParameter:$useBufferOps,
     RockKnobParameter:$useBufferAtomics, RockKnobParameter:$useReductionLayout,
-    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32);
+    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32,
+    DefaultValuedParameter<"int64_t", "1">:$fmaWaveSplitK);
 
 def Rock_GemmParamsSchema
     : Rock_PerfConfigSchema<"gemm", kRockGemmParams,
                             [RockPerfConfigField<"mPerBlock", 32>,
-                             RockPerfConfigField<"nPerBlock", 32>]>;
+                 RockPerfConfigField<"nPerBlock", 32>],
+                [RockPerfConfigField<"fmaWaveSplitK", 1>]>;
 
 def Rock_GemmParamsAttr
     : Rock_Attr<"GemmParams", [RockTuningParamAttrInterface]> {
