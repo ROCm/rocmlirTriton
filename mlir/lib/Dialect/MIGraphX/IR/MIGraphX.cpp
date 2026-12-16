@@ -516,7 +516,7 @@ LogicalResult QuantDotOp::verify() {
                          "f8E4M3FN and f8E5M2 element types");
     if (std::optional<uint64_t> blockSize = getBlockSize()) {
       int64_t k = inAShape.back();
-      if (*blockSize == 0 || (!ShapedType::isDynamic(k) && k % *blockSize != 0))
+      if (!ShapedType::isDynamic(k) && k % *blockSize != 0)
         return emitOpError("block_size must divide the K dimension");
     }
     auto isE4M3OnNonFp4 = [](Type elem, Value scale) {

@@ -652,8 +652,6 @@ LogicalResult DotConverter<DotType>::matchAndRewrite(
       // be derived from the scale tensor dimensions; MIGraphX gives it, and
       // without it the block size is 32.
       const int64_t blockSize = op.getBlockSize().value_or(32);
-      if (blockSize <= 0)
-        return op->emitError("block_size must be positive, got ") << blockSize;
       if (batchInfo.kDim % blockSize != 0)
         return op->emitError("K dimension (")
                << batchInfo.kDim << ") must be a multiple of blockSize ("

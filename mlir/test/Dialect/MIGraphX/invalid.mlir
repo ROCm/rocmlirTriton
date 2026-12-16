@@ -172,15 +172,36 @@ func.func @quant_dot_e4m3_scales_on_fp8(
 
 // Test: block_size that does not divide K (should fail)
 func.func @quant_dot_block_size_not_dividing_k(
+  %arg0: !migraphx.shaped<1x16x48xf4E2M1FN, 768x48x1>,
+  %arg1: !migraphx.shaped<1x48x16xf4E2M1FN, 768x16x1>,
+  %arg2: !migraphx.shaped<1x16x48xf32, 768x48x1>,
+  %arg3: !migraphx.shaped<1x48x16xf32, 768x16x1>
+) -> !migraphx.shaped<1x16x16xf32, 256x16x1> {
+  // expected-error @+1 {{block_size must divide the K dimension}}
+  %0 = migraphx.quant_dot
+       %arg0 scaled by %arg2,
+       %arg1 scaled by %arg3 {block_size = 32 : i64}
+     : !migraphx.shaped<1x16x48xf4E2M1FN, 768x48x1> scaled by
+       !migraphx.shaped<1x16x48xf32, 768x48x1>,
+       !migraphx.shaped<1x48x16xf4E2M1FN, 768x16x1> scaled by
+       !migraphx.shaped<1x48x16xf32, 768x16x1>
+     -> !migraphx.shaped<1x16x16xf32, 256x16x1>
+  return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
+}
+
+// -----
+
+// Test: block_size other than 16 or 32 (should fail)
+func.func @quant_dot_block_size_unsupported(
   %arg0: !migraphx.shaped<1x16x512xf4E2M1FN, 8192x512x1>,
   %arg1: !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1>,
   %arg2: !migraphx.shaped<1x16x512xf32, 8192x512x1>,
   %arg3: !migraphx.shaped<1x512x16xf32, 8192x16x1>
 ) -> !migraphx.shaped<1x16x16xf32, 256x16x1> {
-  // expected-error @+1 {{block_size must divide the K dimension}}
+  // expected-error @+3 {{attribute 'block_size' failed to satisfy constraint}}
   %0 = migraphx.quant_dot
        %arg0 scaled by %arg2,
-       %arg1 scaled by %arg3 {block_size = 48 : i64}
+       %arg1 scaled by %arg3 {block_size = 8 : i64}
      : !migraphx.shaped<1x16x512xf4E2M1FN, 8192x512x1> scaled by
        !migraphx.shaped<1x16x512xf32, 8192x512x1>,
        !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1> scaled by

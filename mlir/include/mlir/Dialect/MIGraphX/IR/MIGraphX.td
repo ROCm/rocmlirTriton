@@ -489,7 +489,8 @@ def MIGraphX_QuantDotOp
           MIXRShapedOf<QuantDotInTypes>:$in_b,
           Optional<MIXRShapedOf<QuantDotScaleTypes>>:$scaleA,
           Optional<MIXRShapedOf<QuantDotScaleTypes>>:$scaleB,
-          OptionalAttr<I64Attr>:$block_size)>,
+          OptionalAttr<ConfinedAttr<
+              I64Attr, [IntIsOneOf<[16, 32]>]>>:$block_size)>,
       Results<(outs MIXRShapedOf<QuantDotOutTypes>:$output)> {
   let summary = "Dot product of quantized tensors";
   let description = [{
@@ -497,7 +498,7 @@ def MIGraphX_QuantDotOp
     Usually `migraphx.quant_dot` operations have QuantizeLinear and DequantizeLinear operations to convert data types from higher precision to lower precision.  
     `migraphx.quant_dot` operation is also used for "scaled" GEMMs. Their
     scales come broadcast to the shapes of A and B; `block_size` is the number
-    of consecutive values along K that share one scale (32 when absent).
+    of consecutive values along K that share one scale: 16 or 32 (32 when absent).
   }];
   let assemblyFormat = [{
     $in_a (`scaled` `by` $scaleA^)? `,` $in_b (`scaled` `by` $scaleB^)? attr-dict

@@ -104,3 +104,22 @@ func.func @quant_dot_fp4_e8m0_block16(
     -> <1x64x64xf32, 4096x64x1>
   return %0 : !migraphx.shaped<1x64x64xf32, 4096x64x1>
 }
+
+// f8E5M2 data is a different type from f4E2M1FN data, so it also needs the
+// custom op.
+// CHECK-LABEL: quant_dot_fp8_e5m2_fp4
+// CHECK: tosa.custom {{.*}} operator_name("scaled_matmul") domain_name("rocmlir")
+// CHECK-SAME: block_size = 32 : i64
+// CHECK-SAME: (tensor<1x64x128xf8E5M2>, tensor<1x64x4xf8E8M0FNU>, tensor<1x64x128xf4E2M1FN>, tensor<1x64x4xf8E8M0FNU>)
+func.func @quant_dot_fp8_e5m2_fp4(
+    %a: !migraphx.shaped<1x64x128xf8E5M2, 8192x128x1>,
+    %b: !migraphx.shaped<1x128x64xf4E2M1FN, 8192x64x1>,
+    %sa: !migraphx.shaped<1x64x128xf32, 8192x128x1>,
+    %sb: !migraphx.shaped<1x128x64xf32, 8192x64x1>
+) -> !migraphx.shaped<1x64x64xf32, 4096x64x1> attributes {rock.kernel} {
+  %0 = migraphx.quant_dot %a scaled by %sa, %b scaled by %sb
+    : <1x64x128xf8E5M2, 8192x128x1> scaled by !migraphx.shaped<1x64x128xf32, 8192x128x1>,
+      <1x128x64xf4E2M1FN, 8192x64x1> scaled by !migraphx.shaped<1x128x64xf32, 8192x64x1>
+    -> <1x64x64xf32, 4096x64x1>
+  return %0 : !migraphx.shaped<1x64x64xf32, 4096x64x1>
+}
