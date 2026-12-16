@@ -57,6 +57,11 @@ DIRECTIONS = ['-F 1', '-F 2']
 LAYOUTS = ['NHWC', 'NCHW']
 
 DATA_TYPES_GEMM = ['f32', 'f16', 'bf16', 'i8', 'fp8', 'f4E2M1FN']
+# Mixed fp8/fp4 scaled GEMMs, as rocmlir-gen -t spells them. Accepted for a given
+# problem, but not part of the default sweeps over DATA_TYPES_GEMM.
+DATA_TYPES_GEMM_MIXED_SCALED = [
+    'fp8_f4E2M1FN', 'bf8_f4E2M1FN', 'f4E2M1FN_fp8', 'f4E2M1FN_bf8'
+]
 DATA_TYPES_GEMM_SCALES = ['f32', 'f8E8M0FNU', 'f8E4M3FN']
 DATA_TYPES_ATTENTION = ['i8', 'f32', 'f16', 'bf16']
 DATA_TYPES_GEMM_GEMM = ['f32', 'f16', 'bf16']
@@ -1697,7 +1702,7 @@ class GemmConfiguration(PerfConfiguration):
                  num_chiplets: int = 0,
                  perf_config: str = '',
                  supports_split_k: bool = True):
-        if dtype not in DATA_TYPES_GEMM:
+        if dtype not in DATA_TYPES_GEMM + DATA_TYPES_GEMM_MIXED_SCALED:
             raise ValueError(f"Invalid datatype: {dtype}")
 
         if scale_a_dtype is not None and scale_a_dtype not in DATA_TYPES_GEMM_SCALES:

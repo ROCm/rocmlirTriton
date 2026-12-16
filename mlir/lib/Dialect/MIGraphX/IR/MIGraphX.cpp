@@ -515,6 +515,8 @@ LogicalResult QuantDotOp::verify() {
       return emitOpError("Scaled quant dot ops only support f4E2M1FN, "
                          "f8E4M3FN and f8E5M2 element types");
     if (std::optional<uint64_t> blockSize = getBlockSize()) {
+      if (inAShape.size() < 2)
+        return emitOpError("block_size needs A with at least 2 dimensions");
       int64_t k = inAShape.back();
       if (!ShapedType::isDynamic(k) && k % *blockSize != 0)
         return emitOpError("block_size must divide the K dimension");

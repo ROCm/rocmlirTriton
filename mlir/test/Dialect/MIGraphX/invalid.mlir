@@ -212,6 +212,27 @@ func.func @quant_dot_block_size_unsupported(
 
 // -----
 
+// Test: block_size on a 1-D A, which has no K dimension to divide (should fail)
+func.func @quant_dot_block_size_1d(
+  %arg0: !migraphx.shaped<64xf4E2M1FN, 1>,
+  %arg1: !migraphx.shaped<64xf4E2M1FN, 1>,
+  %arg2: !migraphx.shaped<64xf32, 1>,
+  %arg3: !migraphx.shaped<64xf32, 1>
+) -> !migraphx.shaped<1xf32, 1> {
+  // expected-error @+1 {{block_size needs A with at least 2 dimensions}}
+  %0 = migraphx.quant_dot
+       %arg0 scaled by %arg2,
+       %arg1 scaled by %arg3 {block_size = 32 : i64}
+     : !migraphx.shaped<64xf4E2M1FN, 1> scaled by
+       !migraphx.shaped<64xf32, 1>,
+       !migraphx.shaped<64xf4E2M1FN, 1> scaled by
+       !migraphx.shaped<64xf32, 1>
+     -> !migraphx.shaped<1xf32, 1>
+  return %0 : !migraphx.shaped<1xf32, 1>
+}
+
+// -----
+
 // Test: block_size without scales (should fail)
 func.func @quant_dot_block_size_without_scales(
   %arg0: !migraphx.shaped<1x16x512xi8, 8192x512x1>,

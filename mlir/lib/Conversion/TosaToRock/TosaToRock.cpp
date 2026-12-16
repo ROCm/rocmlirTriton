@@ -1080,6 +1080,9 @@ public:
     auto operands = adaptor.getOperands();
     if (operands.size() != 4 || op.getNumResults() != 1)
       return op->emitError("scaled_matmul takes 4 operands and gives 1 result");
+    auto resultType = dyn_cast<RankedTensorType>(op.getType(0));
+    if (!resultType)
+      return op->emitError("scaled_matmul result must be a ranked tensor");
     auto blockSizeAttr = op->getAttrOfType<IntegerAttr>("block_size");
     if (!blockSizeAttr)
       return op->emitError("scaled_matmul needs a block_size attribute");
@@ -1103,8 +1106,8 @@ public:
 
     // B and its scale are [b, n, k], so B is transposed for rock.gemm
     auto rockGemm = rock::GemmOp::create(
-        rw, op.getLoc(), cast<RankedTensorType>(op.getType(0)), aData, bData,
-        aScale, bScale, /*aTransposed=*/nullptr,
+        rw, op.getLoc(), resultType, aData, bData, aScale, bScale,
+        /*aTransposed=*/nullptr,
         /*bTransposed=*/rw.getUnitAttr(), /*cTransposed=*/nullptr,
         /*aScaleTransposed=*/nullptr, /*bScaleTransposed=*/nullptr,
         /*quantBlockSize=*/rw.getI64IntegerAttr(blockSize), /*params=*/nullptr);
