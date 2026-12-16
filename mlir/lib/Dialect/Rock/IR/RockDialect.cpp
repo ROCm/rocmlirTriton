@@ -2891,7 +2891,7 @@ GemmParamsAttr GemmParamsAttr::get(StringAttr perfConfigStrAttr) {
       numCTAs, numWaves, matrixInstrNonkdim, splitKFactor, numStages,
       wavesPerEU, gridGroupSize, useAsyncCopy, useBlockPingpong,
       useInThreadTranspose, useBufferOps, useBufferAtomics, useReductionLayout,
-      useOptimizeEpilogue, useBf16x3ForF32);
+      useOptimizeEpilogue, useBf16x3ForF32, 1);
 }
 
 //===-----------------------------------------------------===//

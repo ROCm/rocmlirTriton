@@ -75,9 +75,11 @@ std::string perfConfigNamed(StringRef prefix, ArrayRef<StringRef> keys,
   return out;
 }
 
-std::string gemmNamed(std::array<int64_t, 19> f) {
+std::string gemmNamed(std::array<int64_t, 19> f, int64_t split = 1) {
+  SmallVector<int64_t> fields(f.begin(), f.end());
+  fields.push_back(split);
   return perfConfigNamed(GemmParamsAttr::getPerfConfigPrefix(),
-                         GemmParamsAttr::getPerfConfigKeys(), f);
+                         GemmParamsAttr::getPerfConfigKeys(), fields);
 }
 
 std::string attnNamed(std::array<int64_t, 20> f) {
@@ -797,18 +799,19 @@ TEST(PerfConfigParsingTest, GemmParamsNamedSchemaIsPinned) {
             "matrixInstrNonkdim,splitKFactor,numStages,wavesPerEU,"
             "gridGroupSize,useAsyncCopy,useBlockPingpong,useInThreadTranspose,"
             "useBufferOps,useBufferAtomics,useReductionLayout,"
-            "useOptimizeEpilogue,useBf16x3ForF32");
+            "useOptimizeEpilogue,useBf16x3ForF32,fmaWaveSplitK");
   // The value each field takes when a config string omits it.
   EXPECT_EQ(joinInts(GemmParamsAttr::getPerfConfigDefaults()),
-            "32,32,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1");
+            "32,32,16,1,1,4,0,1,1,0,0,-1,-1,-1,-1,-1,-1,-1,-1,1");
 }
 
 TEST(PerfConfigParsingTest, GemmParamsNamedRoundTrip) {
   PerfConfigTestEnv e;
   std::string original = gemmNamed(
-      {128, 128, 16, 1, 1, 4, 32, 1, 2, 0, 1, 1, 0, -1, 1, 0, 1, 0, 1});
+        {128, 128, 16, 1, 1, 4, 32, 1, 2, 0, 1, 1, 0, -1, 1, 0, 1, 0, 1}, 4);
   auto attr = GemmParamsAttr::get(e.str(original));
   ASSERT_TRUE(attr);
+      EXPECT_EQ(attr.getFmaWaveSplitK(), 4);
   EXPECT_EQ(attr.getMPerBlock(), 128);
   EXPECT_EQ(attr.getUseReductionLayout(), 1);
   EXPECT_EQ(attr.getUseOptimizeEpilogue(), 0);
@@ -835,6 +838,7 @@ TEST(PerfConfigParsingTest, GemmParamsNamedMissingKeysUseDefaults) {
   EXPECT_EQ(attr.getUseAsyncCopy(), kKnobDefault);
   EXPECT_EQ(attr.getUseOptimizeEpilogue(), kKnobDefault);
   EXPECT_EQ(attr.getUseBf16x3ForF32(), kKnobDefault);
+  EXPECT_EQ(attr.getFmaWaveSplitK(), 1);
 }
 
 TEST(PerfConfigParsingTest, GemmParamsNamedPartialOverridesDefaults) {

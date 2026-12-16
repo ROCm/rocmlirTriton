@@ -63,7 +63,7 @@ struct GemmOrderingTestEnv {
         /*useBufferAtomics=*/kKnobDefault,
         /*useReductionLayout=*/kKnobDefault,
         /*useOptimizeEpilogue=*/kKnobDefault,
-        /*useBf16x3ForF32=*/kKnobDefault);
+        /*useBf16x3ForF32=*/kKnobDefault, 1);
   }
 };
 
@@ -707,6 +707,28 @@ TEST(PerfConfigOrderingGemmTest, TuningSpaceIncludesNonPow2KDivisors) {
   EXPECT_TRUE(kValues.count(48)) << "expected non-pow2 kPerBlock=48 in space";
   // ... and a pow2 divisor from the base list is still present.
   EXPECT_TRUE(kValues.count(64)) << "expected base pow2 kPerBlock=64 in space";
+}
+
+TEST(PerfConfigOrderingGemmTest, WaveSplitRequiresOptInAndRdnaF32) {
+  auto factors = [](TuningSpaceGemmEnv &env, bool enable) {
+    if (enable)
+      (*env.module)->setAttr("rock.tune_fma_wave_split_k", UnitAttr::get(&env.ctx));
+    std::unique_ptr<TuningParamSet> space(
+        createTunableParamSpace(*env.module, TuningParamSetKind::Quick));
+    std::set<int64_t> result;
+    for (auto param : space->tuningRange)
+      result.insert(cast<GemmParamsAttr>(param).getFmaWaveSplitK());
+    return result;
+  };
+  auto fp32 = [](OpBuilder &builder) { return builder.getF32Type(); };
+  auto fp16 = [](OpBuilder &builder) { return builder.getF16Type(); };
+  TuningSpaceGemmEnv rdna(fp32, 128, 128, 256, "gfx1201");
+  TuningSpaceGemmEnv half(fp16, 128, 128, 256, "gfx1201");
+  TuningSpaceGemmEnv cdna(fp32, 128, 128, 256, "gfx942");
+  EXPECT_EQ(factors(rdna, false), std::set<int64_t>{1});
+  EXPECT_EQ(factors(rdna, true), (std::set<int64_t>{1, 2, 4}));
+  EXPECT_EQ(factors(half, true), std::set<int64_t>{1});
+  EXPECT_EQ(factors(cdna, true), std::set<int64_t>{1});
 }
 
 // The same heuristic must feed the non-accel (FMA) tuning range, whose pow2
