@@ -92,6 +92,10 @@ struct TritonOptions : public PassPipelineOptions<TritonOptions> {
                                     init(4)};
   PassOptions::Option<int> numCTAs{*this, "numCTAs", desc("Number of CTAs"),
                                    init(1)};
+  PassOptions::Option<int> fmaWaveSplitK{
+      *this, "fmaWaveSplitK",
+      desc("RDNA FP32 K slices per CTA; allows reassociation (1 disables)"),
+      init(1)};
   PassOptions::Option<int> numStages{*this, "numStages",
                                      desc("Number of stages"), init(2)};
   PassOptions::Option<int> matrixInstrNonkdim{

@@ -42,6 +42,7 @@
 #include "mlir/Conversion/CPU/Passes.h"
 #include "mlir/Conversion/RocMLIRPasses.h"
 #include "mlir/Dialect/Bufferization/Transforms/OneShotAnalysis.h"
+#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 #include "mlir/Dialect/Rock/Passes.h"
 #include "mlir/Dialect/Rock/utility/KnobUtils.h"
@@ -170,9 +171,23 @@ static bool isBufferOpsAnalyzeSmallTensorRangeEnabled(
 // triton/third_party/amd/backend/compiler.py
 static void makeTTGIR(mlir::OpPassManager *pm, int threadPerWarp,
                       const rock::TritonOptions &options) {
+  const int split = options.fmaWaveSplitK;
+  const bool splitFma = [&] {
+    if (split <= 1 || options.numCTAs != 1 || options.numWarps % split ||
+        threadPerWarp != 32)
+      return false;
+    using triton::amdgpu::ISAFamily;
+    auto family = std::get<0>(rock::getArch(options.arch));
+    return family == ISAFamily::RDNA3 || family == ISAFamily::RDNA4 ||
+           family == ISAFamily::RDNA4m;
+  }();
+  if (splitFma)
+    pm->addPass(rock::createRockFmaWaveSplitKPass({split, options.numWarps}));
   pm->addPass(mlir::triton::createConvertTritonToTritonGPU(
       {"hip:" + options.arch, options.numWarps, threadPerWarp,
        options.numCTAs}));
+  if (splitFma)
+    pm->addPass(rock::createRockFmaWaveSplitKLayoutPass());
   pm->addPass(mlir::triton::gpu::createTritonGPUCoalesce());
   pm->addPass(mlir::triton::gpu::createTritonGPUF32DotTC({false}));
   pm->addPass(mlir::triton::gpu::createTritonGPURemoveLayoutConversions());

@@ -965,6 +965,43 @@ def RockAddTritonMetadataPass
   let dependentDialects = ["rock::RockDialect", "func::FuncDialect"];
 }
 
+def RockFmaWaveSplitKPass
+    : Pass<"rock-fma-wave-split-k", "::mlir::ModuleOp"> {
+  let summary = "Split the K loop of an FMA tt.dot across the waves of a "
+                "workgroup";
+  let description = [{
+    Runs on TTIR. For a loop that accumulates f32 IEEE `tt.dot`s into a
+    zero-initialized `[M, N]` iter_arg, rewrites the accumulator to
+    `[S, M, N]` and each dot to a batched dot over `S` contiguous slices of
+    its K, then sums the `S` partial tiles once after the loop. Enabling this
+    pass permits FP32 reassociation and may change rounding. The dots are
+    tagged with `rock.wave_split_k` so that `rock-fma-wave-split-k-layout`
+    can place the warps on the split dimension, giving each group of
+    `numWarps / S` warps a 1/S share of the reduction and keeping the
+    per-thread tile unchanged. Meant for GEMMs that have no matrix
+    instruction (FP32 on RDNA), where a small M x N leaves too few waves to
+    hide latency.
+  }];
+  let options = [Option<"splitK", "split-k", "int64_t", /*default=*/"1",
+                        "Number of K slices (1 disables the pass)">,
+                 Option<"numWarps", "num-warps", "int64_t", /*default=*/"1",
+                        "Warps per workgroup; must be a multiple of split-k">];
+  let dependentDialects = ["arith::ArithDialect", "triton::TritonDialect"];
+}
+
+def RockFmaWaveSplitKLayoutPass
+    : Pass<"rock-fma-wave-split-k-layout", "::mlir::ModuleOp"> {
+  let summary = "Put the warps of a wave-split-k dot on its split dimension";
+  let description = [{
+    Runs right after `convert-triton-to-tritongpu`. For each dot tagged by
+    `rock-fma-wave-split-k`, sets the result layout to `S` warp groups along
+    dimension 0, each laid out over `[M, N]` like the default layout of the
+    unsplit dot with `numWarps / S` warps.
+  }];
+  let dependentDialects = ["triton::TritonDialect",
+                           "triton::gpu::TritonGPUDialect"];
+}
+
 def RockSetMatmulOutputTransposePass
     : Pass<"rock-set-matmul-output-transpose", "::mlir::ModuleOp"> {
   let summary = "Select the matmul accelerator result layout from "

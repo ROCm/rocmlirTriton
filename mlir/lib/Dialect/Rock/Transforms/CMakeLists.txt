@@ -5,6 +5,7 @@ add_rocmlir_dialect_library(MLIRRockTransforms
   AnnotateFusions.cpp
   ConvToGemm.cpp
   SetMatmulOutputTranspose.cpp
+  FmaWaveSplitK.cpp
   SetReductionLayout.cpp
   RollDotK.cpp
   DetectFlashDecoding.cpp
