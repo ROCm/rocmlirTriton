@@ -79,6 +79,21 @@ NonGemmParamsAttr chooseNonGemmParams(MLIRContext *ctx, Type elemType,
                                       int64_t numCols, int64_t waveSize,
                                       int64_t maxTileCols);
 
+/// Bytes of the transposed input a group of row blocks should read
+/// contiguously, measured on gfx1151 as the run length the grouped walk of a
+/// 2-D map peaks at for every tile shape tried.
+constexpr int64_t kGridGroupRunBytes = 2048;
+
+/// The `gridGroupSize` a 2-D map gets when `rock.nongemm_params` leaves it at
+/// 0: the number of row blocks that cover `kGridGroupRunBytes` of the
+/// transposed input (`group * rowsPerBlock * elemBytes`), lowered to the
+/// largest size that divides `rowBlocks`. It is 1, the plain walk, when the
+/// kernel's buffers (`footprintBytes`) fit in the last-level cache
+/// (`cacheBytes`).
+int64_t chooseGridGroupSize(int64_t rowBlocks, int64_t rowsPerBlock,
+                            int64_t elemBytes, int64_t footprintBytes,
+                            int64_t cacheBytes);
+
 } // namespace rock
 } // namespace mlir
 

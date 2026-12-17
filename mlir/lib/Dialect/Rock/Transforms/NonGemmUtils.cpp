@@ -68,5 +68,25 @@ mlir::rock::chooseNonGemmParams(MLIRContext *ctx, Type elemType, bool hasReduce,
       rowsPerBlock, llvm::bit_ceil(static_cast<uint64_t>(numRows)));
 
   return NonGemmParamsAttr::get(ctx, rowsPerBlock, colsPerBlock,
-                                kNonGemmNumWaves, kNonGemmNumStages);
+                                kNonGemmNumWaves, kNonGemmNumStages,
+                                /*gridGroupSize=*/0);
+}
+
+int64_t mlir::rock::chooseGridGroupSize(int64_t rowBlocks, int64_t rowsPerBlock,
+                                        int64_t elemBytes,
+                                        int64_t footprintBytes,
+                                        int64_t cacheBytes) {
+  // A kernel whose buffers stay in the last-level cache does not go back to
+  // DRAM between neighbouring tiles, so the walk order buys it nothing.
+  if (rowBlocks <= 1 || footprintBytes <= cacheBytes)
+    return 1;
+  int64_t target = std::max<int64_t>(
+      1, kGridGroupRunBytes / std::max<int64_t>(1, rowsPerBlock * elemBytes));
+  target = std::min(target, rowBlocks);
+  // The group has to tile the row blocks exactly for the walk to stay a
+  // transform map, so settle for the largest group size that divides them.
+  for (int64_t group = target; group > 1; --group)
+    if (rowBlocks % group == 0)
+      return group;
+  return 1;
 }
