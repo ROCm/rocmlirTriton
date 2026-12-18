@@ -28,9 +28,8 @@ def get_agents():
     agents = []
     device_count = hip_check(hip.hipGetDeviceCount())
     for device in range(device_count):
-        props = hip.hipDeviceProp_t()
-        hip_check(hip.hipGetDeviceProperties(props, device))
-        agents.append(props.gcnArchName.decode('utf-8'))
+        props = hip_check(hip.hipGetDeviceProperties(device))
+        agents.append(props.gcnArchName)
 
     return agents
 
