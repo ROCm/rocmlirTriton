@@ -436,11 +436,11 @@ void showEnv() {
 
 String dockerImage() {
     // If this is being changed please change Dockerfile.migraphx-ci's base image as well
-    return 'rocm/mlir:rocm7.2-latest'
+    return 'rocm/mlir:rocm10.2-latest'
 }
 
 String dockerImageCIMIGraphX() {
-    return 'rocm/mlir-migraphx-ci:rocm7.2-latest'
+    return 'rocm/mlir-migraphx-ci:rocm10.2-latest'
 }
 
 def retryDockerOperation(String description, Closure operation) {

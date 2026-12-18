@@ -1,12 +1,14 @@
-FROM ubuntu:24.04
+# ROCm 10.x is no longer published to repo.radeon.com/rocm/apt; the multi-arch
+# TheRock build ships as the rocm/dev-ubuntu-24.04:<version>-full image, which
+# already contains the full SDK (HIP, LLVM, rocBLAS, hipBLASLt, MIOpen, ...).
+ARG ROCM_VERSION=10.2.0
+FROM rocm/dev-ubuntu-24.04:${ROCM_VERSION}-full
 LABEL maintainer="ROCm Dev Support <rocm-dev.support@amd.com>"
 
-ARG ROCM_VERSION=7.2.4
-ARG ROCM_DEB_REPO=http://repo.radeon.com/rocm/apt/${ROCM_VERSION}
-ARG GRAPHICS_DEB_REPO=https://repo.radeon.com/graphics/${ROCM_VERSION}/ubuntu
-ARG ROCM_BUILD_NAME=noble
-ARG ROCM_BUILD_NUM=main
-ARG ROCM_PATH=/opt/rocm-${ROCM_VERSION}
+ARG ROCM_VERSION
+ARG ROCM_PATH=/opt/rocm
+
+USER root
 
 ENV DEBIAN_FRONTEND noninteractive
 # Ubuntu 24.04 ships pip with PEP 668 enabled, which blocks system-wide
@@ -107,42 +109,28 @@ RUN pip3 install --index-url https://test.pypi.org/simple/ hip-python
 # Need "render" group because some CI hosts have /dev/kfd under it.
 RUN groupadd -f render
 
-# Add ROCm build distribution
-RUN wget --no-check-certificate -qO - http://repo.radeon.com/rocm/rocm.gpg.key 2>/dev/null | apt-key add -
-RUN echo "deb [arch=amd64] ${ROCM_DEB_REPO} ${ROCM_BUILD_NAME} ${ROCM_BUILD_NUM}" > /etc/apt/sources.list.d/rocm.list
-RUN echo "deb [arch=amd64] ${GRAPHICS_DEB_REPO} ${ROCM_BUILD_NAME} ${ROCM_BUILD_NUM}" > /etc/apt/sources.list.d/graphics.list
-RUN echo 'Package: *' > /etc/apt/preferences.d/repo-radeon-pin-600 && \
-    echo 'Pin: release o=repo.radeon.com' >> /etc/apt/preferences.d/repo-radeon-pin-600 && \
-    echo 'Pin-Priority: 600' >> /etc/apt/preferences.d/repo-radeon-pin-600
-
-# Note instead of installing the latest, we should always manually bump cmake version when necessary.
-# This make sure that we don't accidentally use newer cmake features incompatible with our client.
-# llvm-premerge-checks installs 3.23.3, see above.
-# As of 2022-08-17, the rocm/rock images has /opt/conda/bin/cmake at 3.22.1.
-# Note that the mlir minimum is 3.20.0.
+# ROCm itself comes from the base image; only install the remaining host tools.
 RUN apt-get update && \
   apt-get install -y --no-install-recommends \
-  rocm-dev \
-  rocm-llvm-dev \
-  rocm-cmake \
-  rocminfo \
-  rocprofiler-dev \
-  rocblas \
-  rocblas-dev \
-  hipblas-dev \
-  hipblaslt-dev \
-  miopen-hip \
-  miopen-hip-dev \
   libelf1 \
   pkg-config \
   kmod \
   file \
   netcat-openbsd \
-  libdrm-amdgpu-dev \
+  libdrm-dev \
   libsqlite3-dev \
   parallel && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/*
+
+# TheRock installs the compiler under ${ROCM_PATH}/lib/llvm; the CI scripts
+# still reference the classic ${ROCM_PATH}/llvm location.
+RUN if [ ! -e ${ROCM_PATH}/llvm ]; then ln -s lib/llvm ${ROCM_PATH}/llvm; fi && \
+    ${ROCM_PATH}/llvm/bin/clang++ --version && \
+    ${ROCM_PATH}/bin/hipconfig --version && \
+    grep -q hipLaunchAttributeClusterDimension ${ROCM_PATH}/include/hip/hip_runtime_api.h
+
+RUN id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ubuntu
 
 # Default to the base image's unprivileged "ubuntu" user (uid 1000). Jenkins
 # replaces it with the agent's uid via `docker run -u`, and images built FROM

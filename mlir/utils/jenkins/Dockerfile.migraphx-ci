@@ -1,10 +1,10 @@
-# The base rocm/mlir image is published with a major.minor tag (rocm7.2) by
+# The base rocm/mlir image is published with a major.minor tag (rocm10.2) by
 # build-dockerfile.sh, so the FROM tag tracks that; ROCM_VERSION carries the
-# full point release used for ROCM_PATH.
-ARG ROCM_BASE_TAG=rocm7.2
+# full point release.
+ARG ROCM_BASE_TAG=rocm10.2
 FROM rocm/mlir:${ROCM_BASE_TAG}-latest
-ARG ROCM_VERSION=7.2.4
-ARG ROCM_PATH=/opt/rocm-${ROCM_VERSION}
+ARG ROCM_VERSION=10.2.0
+ARG ROCM_PATH=/opt/rocm
 
 # The base image ends as the unprivileged "ubuntu" user; install as root and
 # switch back at the end.
