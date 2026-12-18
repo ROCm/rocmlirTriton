@@ -41,8 +41,7 @@ def assign_num_cu():
     if args.c:
         return int(args.c)
     else:
-        props = hip.hipDeviceProp_t()
-        hip_check(hip.hipGetDeviceProperties(props, 0))
+        props = hip_check(hip.hipGetDeviceProperties(0))
         print(
             "Using info from GPU 0 in your system, the data should have be obtained from the same GPU."
         )

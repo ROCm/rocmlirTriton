@@ -76,9 +76,8 @@ def get_arch():
     device_count = hip_check(hip.hipGetDeviceCount())
     agents = []
     for device in range(device_count):
-        props = hip.hipDeviceProp_t()
-        hip_check(hip.hipGetDeviceProperties(props, device))
-        agents.append(props.gcnArchName.decode('utf-8'))
+        props = hip_check(hip.hipGetDeviceProperties(device))
+        agents.append(props.gcnArchName)
 
     if not agents:
         raise RuntimeError("no HIP devices visible; cannot determine the "
