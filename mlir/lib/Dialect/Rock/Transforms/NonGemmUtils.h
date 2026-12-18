@@ -79,20 +79,22 @@ NonGemmParamsAttr chooseNonGemmParams(MLIRContext *ctx, Type elemType,
                                       int64_t numCols, int64_t waveSize,
                                       int64_t maxTileCols);
 
-/// Bytes of the transposed input a group of row blocks should read
-/// contiguously, measured on gfx1151 as the run length the grouped walk of a
-/// 2-D map peaks at for every tile shape tried.
-constexpr int64_t kGridGroupRunBytes = 2048;
-
 /// The `gridGroupSize` a 2-D map gets when `rock.nongemm_params` leaves it at
-/// 0: the number of row blocks that cover `kGridGroupRunBytes` of the
-/// transposed input (`group * rowsPerBlock * elemBytes`), lowered to the
-/// largest size that divides `rowBlocks`. It is 1, the plain walk, when the
-/// kernel's buffers (`footprintBytes`) fit in the last-level cache
-/// (`cacheBytes`).
+/// 0. Grouping is enabled only when the kernel's buffers (`footprintBytes`)
+/// exceed the arch's last-level cache (`cacheBytes`) and the transposed
+/// input's row stride (`transposedStrideBytes`) is a multiple of half the
+/// arch's DRAM interleave window (`dramInterleaveBytes / 2`).
+///
+/// When enabled, the target contiguous run on the transposed input is
+/// `dramInterleaveBytes` if the transposed stride is a full multiple of it and
+/// the output row stride (`outputStrideBytes`) does not conflict, or
+/// `dramInterleaveBytes / 2` otherwise. The resulting group count is lowered to
+/// the largest divisor of `rowBlocks`.
 int64_t chooseGridGroupSize(int64_t rowBlocks, int64_t rowsPerBlock,
-                            int64_t elemBytes, int64_t footprintBytes,
-                            int64_t cacheBytes);
+                            int64_t transposedRunBytes,
+                            int64_t transposedStrideBytes,
+                            int64_t outputStrideBytes, int64_t footprintBytes,
+                            int64_t cacheBytes, int64_t dramInterleaveBytes);
 
 } // namespace rock
 } // namespace mlir

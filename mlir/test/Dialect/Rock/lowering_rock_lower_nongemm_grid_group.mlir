@@ -30,22 +30,45 @@ func.func @auto_group_past_the_cache(%arg0: tensor<4194304xf32>, %arg1: tensor<4
 
 // -----
 
-// 1280 rows of 4096 f32 is 60 MiB, but its 40 row blocks do not split into
-// groups of 16, so they go in the largest size below that divides them, 10.
-// CHECK-LABEL: func.func @auto_group_largest_divisor
-// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 10>
-// CHECK: rock.load_marker {{.*}}Merge{4, 128, 10} ["bid"] at [0] -> ["group", "col_block", "row_in_group"]
-#odd_in = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 1280 + d1)> by [<Unmerge{4096, 1280} ["a", "b"] at [0, 1] -> ["flat"] at [0]>] bounds = [4096, 1280] -> [5242880]>
-#odd_swap = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["b", "a"] at [0, 1] -> ["b", "a"] at [1, 0]>] bounds = [1280, 4096] -> [4096, 1280]>
-#odd_flat = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 4096, d0 mod 4096)> by [<Merge{1280, 4096} ["flat"] at [0] -> ["b", "a"] at [0, 1]>] bounds = [5242880] -> [1280, 4096]>
+// 2048 rows of 4000 f32 is ~94 MiB. Its transposed stride (8 KiB) is a
+// multiple of the 4 KiB DRAM interleave window while its output stride
+// (16000 B) is not a multiple of 2 KiB, so it takes the full 4 KiB run:
+// 32 * 32 rows * 4 bytes = 4 KiB.
+// CHECK-LABEL: func.func @auto_group_full_interleave_non_conflicting_output
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 32>
+// CHECK: rock.load_marker {{.*}}Merge{2, 125, 32} ["bid"] at [0] -> ["group", "col_block", "row_in_group"]
+#full_in = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 2048 + d1)> by [<Unmerge{4000, 2048} ["a", "b"] at [0, 1] -> ["flat"] at [0]>] bounds = [4000, 2048] -> [8192000]>
+#full_swap = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["b", "a"] at [0, 1] -> ["b", "a"] at [1, 0]>] bounds = [2048, 4000] -> [4000, 2048]>
+#full_flat = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 4000, d0 mod 4000)> by [<Merge{2048, 4000} ["flat"] at [0] -> ["b", "a"] at [0, 1]>] bounds = [8192000] -> [2048, 4000]>
 
-func.func @auto_group_largest_divisor(%arg0: tensor<5242880xf32>, %arg1: tensor<5242880xf32>, %arg2: tensor<5242880xf32>) -> tensor<5242880xf32> attributes {rock.kernel, rock.nongemm} {
-  %0 = rock.transform %arg0 by #odd_in : tensor<5242880xf32> to tensor<4096x1280xf32>
-  %1 = rock.transform %0 by #odd_swap : tensor<4096x1280xf32> to tensor<1280x4096xf32>
-  %2 = rock.transform %1 by #odd_flat : tensor<1280x4096xf32> to tensor<5242880xf32>
-  %3 = arith.addf %2, %arg1 : tensor<5242880xf32>
-  %4 = rock.store %3 to %arg2 by set : tensor<5242880xf32> -> tensor<5242880xf32> to tensor<5242880xf32>
-  return %4 : tensor<5242880xf32>
+func.func @auto_group_full_interleave_non_conflicting_output(%arg0: tensor<8192000xf32>, %arg1: tensor<8192000xf32>, %arg2: tensor<8192000xf32>) -> tensor<8192000xf32> attributes {rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #full_in : tensor<8192000xf32> to tensor<4000x2048xf32>
+  %1 = rock.transform %0 by #full_swap : tensor<4000x2048xf32> to tensor<2048x4000xf32>
+  %2 = rock.transform %1 by #full_flat : tensor<2048x4000xf32> to tensor<8192000xf32>
+  %3 = arith.addf %2, %arg1 : tensor<8192000xf32>
+  %4 = rock.store %3 to %arg2 by set : tensor<8192000xf32> -> tensor<8192000xf32> to tensor<8192000xf32>
+  return %4 : tensor<8192000xf32>
+}
+
+// -----
+
+// 2400 rows of 4096 f32 is 112.5 MiB (past the 32 MiB cache), but its
+// transposed stride (9600 B) is not a multiple of 2 KiB, so the plain walk
+// already spreads across DRAM channels and stays ungrouped.
+// CHECK-LABEL: func.func @no_group_non_aligned_stride
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32>
+// CHECK: rock.load_marker {{.*}}Merge{75, 128} ["bid"] at [0] -> ["row_block", "col_block"]
+#unaligned_in = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 2400 + d1)> by [<Unmerge{4096, 2400} ["a", "b"] at [0, 1] -> ["flat"] at [0]>] bounds = [4096, 2400] -> [9830400]>
+#unaligned_swap = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["b", "a"] at [0, 1] -> ["b", "a"] at [1, 0]>] bounds = [2400, 4096] -> [4096, 2400]>
+#unaligned_flat = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 4096, d0 mod 4096)> by [<Merge{2400, 4096} ["flat"] at [0] -> ["b", "a"] at [0, 1]>] bounds = [9830400] -> [2400, 4096]>
+
+func.func @no_group_non_aligned_stride(%arg0: tensor<9830400xf32>, %arg1: tensor<9830400xf32>, %arg2: tensor<9830400xf32>) -> tensor<9830400xf32> attributes {rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #unaligned_in : tensor<9830400xf32> to tensor<4096x2400xf32>
+  %1 = rock.transform %0 by #unaligned_swap : tensor<4096x2400xf32> to tensor<2400x4096xf32>
+  %2 = rock.transform %1 by #unaligned_flat : tensor<2400x4096xf32> to tensor<9830400xf32>
+  %3 = arith.addf %2, %arg1 : tensor<9830400xf32>
+  %4 = rock.store %3 to %arg2 by set : tensor<9830400xf32> -> tensor<9830400xf32> to tensor<9830400xf32>
+  return %4 : tensor<9830400xf32>
 }
 
 // -----
