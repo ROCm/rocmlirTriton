@@ -117,6 +117,7 @@ static void validateTritonOptionsKnobs(const rock::TritonOptions &options) {
        options.bufferOpsAnalyzeSmallTensorRange},
       {"useReductionLayout", options.useReductionLayout},
       {"useOptimizeEpilogue", options.useOptimizeEpilogue},
+      {"useCuMode", options.useCuMode},
   };
   for (auto [name, value] : boolKnobs) {
     if (!rock::isValidKnobBoolean(value))
@@ -319,9 +320,14 @@ static void makeLLIR(mlir::OpPassManager *pm,
   // options on two separate pipelines; both have to be set to get IEEE
   // denormals end to end.
   bool ftz = options.allowFlushDenorm;
-  // TODO: See whether to expose wgp_cu_mode
+  // CU mode (Triton's `wgp_cu_mode="cu"`) lets the barrier lowering drop the L0
+  // invalidate, which is only correct when the kernel really runs in CU mode.
+  // The backend pipeline resolves the same knob with the same function to set
+  // the kernel's execution mode, so the two cannot disagree as long as both
+  // pipelines are given the same `useCuMode`.
+  bool cuMode = rock::resolveCuMode(arch, options.useCuMode);
   pm->addPass(
-      mlir::triton::createConvertTritonAMDGPUToLLVMPass(arch, ftz, false));
+      mlir::triton::createConvertTritonAMDGPUToLLVMPass(arch, ftz, cuMode));
   pm->addPass(
       mlir::triton::AMD::createTritonAMDGPUConvertWarpSpecializeToLLVMPass(
           arch));
@@ -841,6 +847,7 @@ void rock::buildBackendPipeline(OpPassManager &pm,
     hsacoOpts.allowFlushDenorm = options.allowFlushDenorm;
     hsacoOpts.llvmFnAttrs = options.llvmFnAttrs;
     hsacoOpts.useExpertScheduling = options.useExpertScheduling;
+    hsacoOpts.cuMode = rock::resolveCuMode(arch, options.useCuMode);
     pm.addPass(rock::createTritonToHsacoPass(hsacoOpts));
   }
 

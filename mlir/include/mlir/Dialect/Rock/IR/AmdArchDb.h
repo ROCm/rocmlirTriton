@@ -198,6 +198,31 @@ bool supportsNonPow2KPerBlock(StringRef arch);
 /// setting; an explicit `0`/`1` in the perfConfig overrides it.
 bool preferBf16x3ForF32Dot(StringRef arch);
 
+/// Whether this architecture can run a kernel in either WGP or CU wavefront
+/// execution mode, i.e. whether the choice made by the `useCuMode` perfConfig
+/// knob means anything.
+///
+/// This asks LLVM's AMDGPU target parser for the `supports-wgp` feature of the
+/// GPU rather than keeping a list of architectures here, so it follows LLVM:
+/// true for gfx10, gfx11 (including gfx115x), gfx12 and gfx13; false for gfx9
+/// (CDNA) and for gfx125x, which only has CU mode.
+bool supportsWgpMode(StringRef arch);
+
+/// Resolves the tri-state `useCuMode` knob (`kKnobDefault`, `0`, or `1`) to
+/// whether kernels for `arch` are compiled in CU mode.
+///
+/// `kKnobDefault` keeps the compiler's own default, which is WGP mode, so the
+/// default behaviour never depends on this knob. A request for CU mode on an
+/// architecture that does not support choosing (see `supportsWgpMode`) is
+/// ignored, so it is always safe to pass the knob through unconditionally.
+///
+/// CU mode is a property of the whole kernel, and two things depend on it: the
+/// kernel descriptor's `workgroup_processor_mode` bit, and Triton's barrier
+/// lowering, which may drop the L0 vector-cache invalidate only when all waves
+/// of a workgroup share one L0. Both must be derived from this one function so
+/// they cannot disagree.
+bool resolveCuMode(StringRef arch, int64_t useCuMode);
+
 /// Check if architecture supports TDM (Tensor Descriptor Memory)
 bool supportsTDM(StringRef arch);
 

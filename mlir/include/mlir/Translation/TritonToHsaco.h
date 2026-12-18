@@ -40,6 +40,10 @@ struct TritonToHsacoOptions {
   bool scalarizePackedFops = false; // Scalarize packed float ops
   std::string llvmFnAttrs;
   int useExpertScheduling = kKnobDefault;
+  // Compile in CU instead of WGP wavefront execution mode. The caller resolves
+  // this with `rock::resolveCuMode`, which also gates on architecture support;
+  // it must be the same value the Triton pipeline used for barrier lowering.
+  bool cuMode = false;
   std::vector<std::string> externLibPaths; // Paths to external device libraries
                                            // (ocml.bc, ockl.bc, etc.)
 };

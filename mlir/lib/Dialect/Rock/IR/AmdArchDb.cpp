@@ -19,6 +19,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/TargetParser/AMDGPUTargetParser.h"
 
 // Include Triton AMD APIs for intrinsic selection
 #include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
@@ -749,6 +750,22 @@ bool mlir::rock::supportsNonPow2KPerBlock(StringRef arch) {
 bool mlir::rock::preferBf16x3ForF32Dot(StringRef arch) {
   auto [isaFamily, _] = getArch(arch);
   return isaFamily == ISAFamily::CDNA4;
+}
+
+bool mlir::rock::supportsWgpMode(StringRef arch) {
+  auto [chip, _] = parseArchString(arch);
+  // A target modifier such as gfx1250-strict's "-strict" suffix selects a
+  // code-object variant, not a different GPU.
+  chip = chip.split('-').first;
+  llvm::AMDGPU::GPUKind kind = llvm::AMDGPU::parseArchAMDGCN(chip);
+  if (kind == llvm::AMDGPU::GK_NONE)
+    return false;
+  return llvm::AMDGPU::getFeatureBitset(kind).test(
+      llvm::AMDGPU::FEAT_SUPPORTS_WGP);
+}
+
+bool mlir::rock::resolveCuMode(StringRef arch, int64_t useCuMode) {
+  return useCuMode == 1 && supportsWgpMode(arch);
 }
 
 bool mlir::rock::supportsTDM(StringRef arch) {

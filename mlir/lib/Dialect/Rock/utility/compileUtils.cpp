@@ -197,10 +197,14 @@ LogicalResult fillCompilationConfigs(Attribute perfConfig,
   tritonOpts.useBufferAtomics = params.getUseBufferAtomics();
   tritonOpts.useReductionLayout = params.getUseReductionLayout();
   tritonOpts.useOptimizeEpilogue = params.getUseOptimizeEpilogue();
+  // The Triton pipeline (barrier lowering) and the backend pipeline (kernel
+  // execution mode) must agree on CU mode, so both get the same knob.
+  tritonOpts.useCuMode = params.getUseCuMode();
 
   backendOpts.numWarps = params.getNumWaves();
   backendOpts.numCTAs = params.getNumCTAs();
   backendOpts.wavesPerEU = params.getWavesPerEU();
+  backendOpts.useCuMode = params.getUseCuMode();
   return success();
 }
 
