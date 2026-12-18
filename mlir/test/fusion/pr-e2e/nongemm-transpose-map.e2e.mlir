@@ -5,8 +5,8 @@
 //
 // A view in the middle of the graph, which `rock-regularize-nongemm` pushes
 // down to the leaf it came from. A map places no demand on the layout of its
-// inputs, so a transposed one is as legal as any other: the tile covers the
-// flattened result either way.
+// inputs, so a transposed one is as legal as any other: it only makes the
+// tile 2-D, with the transposed input contiguous down its rows.
 
 module {
 // CLONE: [1 1 1]

@@ -366,3 +366,307 @@ func.func @broadcast_along_reduced_axis(%arg0: tensor<2048xf32>, %arg1: tensor<4
   %2 = rock.store %1 to %out by set : tensor<4xf32> -> tensor<4xf32> to tensor<4xf32>
   return %2 : tensor<4xf32>
 }
+
+// -----
+
+// Two outputs of one size share the grid, the tile and the load of the input
+// they both read; each gets its own store marker and padded destination.
+// CHECK-LABEL: func.func @map_two_outputs
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK: %[[BID:.*]] = tt.get_program_id x
+// CHECK: %[[A:.*]] = rock.load_marker %arg0 {{.*}}[%[[BID]]] {{.*}} -> tensor<1024xf32>
+// CHECK-NOT: rock.load_marker
+// CHECK-DAG: %[[ABS:.*]] = math.absf %[[A]] : tensor<1024xf32>
+// CHECK-DAG: %[[EXP:.*]] = math.exp %[[A]] : tensor<1024xf32>
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker %[[ABS]] {{.*}}[%[[BID]]] : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker %[[EXP]] {{.*}}[%[[BID]]] : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %arg1
+// CHECK-DAG: rock.store %[[SM1]] to %arg2
+func.func @map_two_outputs(%arg0: tensor<4096xf32>, %d0: tensor<4096xf32>, %d1: tensor<4096xf32>)
+    -> (tensor<4096xf32>, tensor<4096xf32>) attributes {rock.kernel, rock.nongemm} {
+  %0 = math.absf %arg0 : tensor<4096xf32>
+  %1 = math.exp %arg0 : tensor<4096xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  return %2, %3 : tensor<4096xf32>, tensor<4096xf32>
+}
+
+// -----
+
+// A value and its transpose differ in shape but not in size, which is all
+// one grid over the flattened elements asks for. Each destination is
+// flattened through its own shape.
+#swap_out = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["col", "row"] at [0, 1] -> ["col", "row"] at [1, 0]>] bounds = [128, 32] -> [32, 128]>
+
+// CHECK-LABEL: func.func @map_output_and_its_transpose
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK-DAG: %[[D0:.*]] = rock.transform %arg1 by {{.*}}Merge{32, 128}
+// CHECK-DAG: %[[D1:.*]] = rock.transform %arg2 by {{.*}}Merge{128, 32}
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %[[D0]]
+// CHECK-DAG: rock.store %[[SM1]] to %[[D1]]
+func.func @map_output_and_its_transpose(%arg0: tensor<32x128xf32>, %d0: tensor<32x128xf32>, %d1: tensor<128x32xf32>)
+    -> (tensor<32x128xf32>, tensor<128x32xf32>) attributes {rock.kernel, rock.nongemm} {
+  %t = rock.transform %arg0 by #swap_out : tensor<32x128xf32> to tensor<128x32xf32>
+  %0 = math.absf %arg0 : tensor<32x128xf32>
+  %1 = math.absf %t : tensor<128x32xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<32x128xf32> -> tensor<32x128xf32> to tensor<32x128xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<128x32xf32> -> tensor<128x32xf32> to tensor<128x32xf32>
+  return %2, %3 : tensor<32x128xf32>, tensor<128x32xf32>
+}
+
+// -----
+
+// Outputs of different sizes still share one grid, sized by the largest. The
+// smaller one and its inputs are padded out to the same 4096 elements, so
+// the padding masks its loads and its store down to the 256 it has: the
+// first block writes them and the other three write nothing.
+// CHECK-LABEL: func.func @map_outputs_of_different_sizes
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK-SAME: colsPerBlock = 1024
+// CHECK-DAG: %[[SMALL_IN:.*]] = rock.transform %arg0 by {{.*}}Pad{0, 3840}{{.*}} : tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: %[[SMALL_OUT:.*]] = rock.transform %arg2 by {{.*}}Pad{0, 3840}{{.*}} : tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: rock.load_marker %[[SMALL_IN]] {{.*}} : tensor<4096xf32> -> tensor<1024xf32>
+// CHECK-DAG: rock.load_marker %arg1 {{.*}} : tensor<4096xf32> -> tensor<1024xf32>
+// CHECK-DAG: %[[ABS:.*]] = math.absf {{.*}} : tensor<1024xf32>
+// CHECK-DAG: %[[EXP:.*]] = math.exp {{.*}} : tensor<1024xf32>
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker %[[ABS]] {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker %[[EXP]] {{.*}} : tensor<1024xf32> -> tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %[[SMALL_OUT]] by set : tensor<4096xf32> -> tensor<256xf32> to tensor<4096xf32>
+// CHECK-DAG: rock.store %[[SM1]] to %arg3 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+func.func @map_outputs_of_different_sizes(%arg0: tensor<256xf32>, %arg1: tensor<4096xf32>, %d0: tensor<256xf32>, %d1: tensor<4096xf32>)
+    -> (tensor<256xf32>, tensor<4096xf32>) attributes {rock.kernel, rock.nongemm} {
+  %0 = math.absf %arg0 : tensor<256xf32>
+  %1 = math.exp %arg1 : tensor<4096xf32>
+  %2 = rock.store %0 to %d0 by set : tensor<256xf32> -> tensor<256xf32> to tensor<256xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<4096xf32> -> tensor<4096xf32> to tensor<4096xf32>
+  return %2, %3 : tensor<256xf32>, tensor<4096xf32>
+}
+
+// -----
+
+// A map that reads an input through a transpose is tiled in 2-D. The flat
+// result is viewed as rows of 64, the step that moves the transposed input on
+// by one element, so that input is contiguous down a column of the tile while
+// the result and the other input are contiguous along a row. The grid covers
+// both axes: four blocks of rows by two of columns.
+// CHECK-LABEL: func.func @map_follows_a_transposed_input
+// CHECK-SAME: rock.grid_size = 8 : i32
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32>
+// CHECK: %[[BID:.*]] = tt.get_program_id x
+// CHECK: %[[DEST:.*]] = rock.transform %arg2 by {{.*}}Unmerge{128, 64} ["row", "col"]
+// The rows group the dimensions each input was flattened from, rather than
+// splitting its flat index again.
+// CHECK: %[[B:.*]] = rock.transform {{.*}}Merge{1, 8, 16} ["row"] at [0]{{.*}}PassThrough ["col"] at [1]{{.*}} to tensor<128x64xf32>
+// CHECK: rock.load_marker %[[B]] views [{{.*}}Merge{4, 2} ["bid"] at [0] -> ["row_block", "col_block"]{{.*}}Unmerge{4, 32} ["row_block", "row_iter"] at [0, 2] -> ["row"]{{.*}}Unmerge{2, 32} ["col_block", "col_iter"] at [1, 3] -> ["col"]{{.*}}][%[[BID]]] {cacheModifier = #rock<CacheModifier none>} : tensor<128x64xf32> -> tensor<32x32xf32>
+// CHECK: rock.load_marker {{.*}}[%[[BID]]] {cacheModifier = #rock<CacheModifier none>} : tensor<128x64xf32> -> tensor<32x32xf32>
+// CHECK: %[[ADD:.*]] = arith.addf {{.*}} : tensor<32x32xf32>
+// CHECK: %[[SM:.*]] = rock.store_marker %[[ADD]] {{.*}}[%[[BID]]] : tensor<32x32xf32> -> tensor<128x64xf32>
+// CHECK: rock.store %[[SM]] to %[[DEST]]
+#nhwc_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{64, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64, 8, 16] -> [8192]>
+#nhwc_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 16 + d2) * 64 + d3)> by [<Unmerge{8, 16, 64} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 8, 16, 64] -> [8192]>
+#nhwc_2 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 64] -> [1, 64, 8, 16]>
+#nhwc_3 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 1024, (d0 floordiv 64) mod 16, d0 mod 64)> by [<Merge{1, 8, 16, 64} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8192] -> [1, 8, 16, 64]>
+
+func.func @map_follows_a_transposed_input(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<8192xf32>) -> tensor<8192xf32> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #nhwc_0 : tensor<8192xf32> to tensor<1x64x8x16xf32>
+  %1 = rock.transform %arg1 by #nhwc_1 : tensor<8192xf32> to tensor<1x8x16x64xf32>
+  %2 = rock.transform %0 by #nhwc_2 : tensor<1x64x8x16xf32> to tensor<1x8x16x64xf32>
+  %3 = rock.transform %2 by #nhwc_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %4 = rock.transform %1 by #nhwc_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %5 = arith.addf %3, %4 : tensor<8192xf32>
+  %6 = rock.store %5 to %arg2 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %6 : tensor<8192xf32>
+}
+
+// -----
+
+// A schedule pinned to one row is honoured: the map stays on the flat tile
+// even though it reads a transposed input. That input is strided along the
+// tile and is not streamed; the contiguous one still is.
+// CHECK-LABEL: func.func @map_pinned_flat_with_a_transposed_input
+// CHECK-SAME: rock.grid_size = 8 : i32
+// CHECK-DAG: rock.load_marker {{.*}}{cacheModifier = #rock<CacheModifier none>} : tensor<8192xf32> -> tensor<1024xf32>
+// CHECK-DAG: rock.load_marker {{.*}}{cacheModifier = #rock<CacheModifier cs>} : tensor<8192xf32> -> tensor<1024xf32>
+// CHECK: rock.store_marker {{.*}} : tensor<1024xf32> -> tensor<8192xf32>
+#pinflat_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{64, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64, 8, 16] -> [8192]>
+#pinflat_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 16 + d2) * 64 + d3)> by [<Unmerge{8, 16, 64} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 8, 16, 64] -> [8192]>
+#pinflat_2 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 64] -> [1, 64, 8, 16]>
+#pinflat_3 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 1024, (d0 floordiv 64) mod 16, d0 mod 64)> by [<Merge{1, 8, 16, 64} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8192] -> [1, 8, 16, 64]>
+
+func.func @map_pinned_flat_with_a_transposed_input(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<8192xf32>) -> tensor<8192xf32> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm, rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 1, colsPerBlock = 1024>} {
+  %0 = rock.transform %arg0 by #pinflat_0 : tensor<8192xf32> to tensor<1x64x8x16xf32>
+  %1 = rock.transform %arg1 by #pinflat_1 : tensor<8192xf32> to tensor<1x8x16x64xf32>
+  %2 = rock.transform %0 by #pinflat_2 : tensor<1x64x8x16xf32> to tensor<1x8x16x64xf32>
+  %3 = rock.transform %2 by #pinflat_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %4 = rock.transform %1 by #pinflat_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %5 = arith.addf %3, %4 : tensor<8192xf32>
+  %6 = rock.store %5 to %arg2 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %6 : tensor<8192xf32>
+}
+
+// -----
+
+// A pinned schedule with rows is validated against the 2-D view and used as
+// its tile.
+// CHECK-LABEL: func.func @map_pinned_2d_tile
+// CHECK-SAME: rock.grid_size = 8 : i32
+// CHECK-SAME: rowsPerBlock = 16, colsPerBlock = 64
+// CHECK: rock.load_marker {{.*}} : tensor<128x64xf32> -> tensor<16x64xf32>
+#pin2d_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{64, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64, 8, 16] -> [8192]>
+#pin2d_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 16 + d2) * 64 + d3)> by [<Unmerge{8, 16, 64} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 8, 16, 64] -> [8192]>
+#pin2d_2 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 64] -> [1, 64, 8, 16]>
+#pin2d_3 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 1024, (d0 floordiv 64) mod 16, d0 mod 64)> by [<Merge{1, 8, 16, 64} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8192] -> [1, 8, 16, 64]>
+
+func.func @map_pinned_2d_tile(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<8192xf32>) -> tensor<8192xf32> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm, rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 16, colsPerBlock = 64>} {
+  %0 = rock.transform %arg0 by #pin2d_0 : tensor<8192xf32> to tensor<1x64x8x16xf32>
+  %1 = rock.transform %arg1 by #pin2d_1 : tensor<8192xf32> to tensor<1x8x16x64xf32>
+  %2 = rock.transform %0 by #pin2d_2 : tensor<1x64x8x16xf32> to tensor<1x8x16x64xf32>
+  %3 = rock.transform %2 by #pin2d_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %4 = rock.transform %1 by #pin2d_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %5 = arith.addf %3, %4 : tensor<8192xf32>
+  %6 = rock.store %5 to %arg2 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %6 : tensor<8192xf32>
+}
+
+// -----
+
+// Neither axis has to divide the tile: 40 rows of 24 pad out to the 64 x 32
+// that two blocks of rows cover, on the inputs and the destination alike.
+// CHECK-LABEL: func.func @map_2d_padded_on_both_axes
+// CHECK-SAME: rock.grid_size = 2 : i32
+// CHECK-SAME: rowsPerBlock = 32, colsPerBlock = 32
+// CHECK-DAG: rock.transform {{.*}}Pad{0, 24, 0, 8}{{.*}} : tensor<40x24xf32> to tensor<64x32xf32>
+// CHECK: rock.load_marker {{.*}} : tensor<64x32xf32> -> tensor<32x32xf32>
+// CHECK: rock.store {{.*}} : tensor<64x32xf32> -> tensor<960xf32> to tensor<64x32xf32>
+#pad2d_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 5 + d2) * 8 + d3)> by [<Unmerge{24, 5, 8} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 24, 5, 8] -> [960]>
+#pad2d_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 5, 8, 24] -> [1, 24, 5, 8]>
+#pad2d_2 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 192, (d0 floordiv 24) mod 8, d0 mod 24)> by [<Merge{1, 5, 8, 24} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [960] -> [1, 5, 8, 24]>
+
+func.func @map_2d_padded_on_both_axes(%arg0: tensor<960xf32>, %arg1: tensor<960xf32>) -> tensor<960xf32> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #pad2d_0 : tensor<960xf32> to tensor<1x24x5x8xf32>
+  %1 = rock.transform %0 by #pad2d_1 : tensor<1x24x5x8xf32> to tensor<1x5x8x24xf32>
+  %2 = rock.transform %1 by #pad2d_2 : tensor<1x5x8x24xf32> to tensor<960xf32>
+  %3 = math.absf %2 : tensor<960xf32>
+  %4 = rock.store %3 to %arg1 by set : tensor<960xf32> -> tensor<960xf32> to tensor<960xf32>
+  return %4 : tensor<960xf32>
+}
+
+// -----
+
+// Elements narrower than 32 bits get the 64 x 64 tile.
+// CHECK-LABEL: func.func @map_2d_half_precision
+// CHECK-SAME: rock.grid_size = 4 : i32
+// CHECK-SAME: rowsPerBlock = 64, colsPerBlock = 64
+// CHECK: rock.load_marker {{.*}} : tensor<128x128xf16> -> tensor<64x64xf16>
+#half2d_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{128, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 128, 8, 16] -> [16384]>
+#half2d_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 128] -> [1, 128, 8, 16]>
+#half2d_2 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 2048, (d0 floordiv 128) mod 16, d0 mod 128)> by [<Merge{1, 8, 16, 128} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [16384] -> [1, 8, 16, 128]>
+
+func.func @map_2d_half_precision(%arg0: tensor<16384xf16>, %arg1: tensor<16384xf16>) -> tensor<16384xf16> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #half2d_0 : tensor<16384xf16> to tensor<1x128x8x16xf16>
+  %1 = rock.transform %0 by #half2d_1 : tensor<1x128x8x16xf16> to tensor<1x8x16x128xf16>
+  %2 = rock.transform %1 by #half2d_2 : tensor<1x8x16x128xf16> to tensor<16384xf16>
+  %3 = math.absf %2 : tensor<16384xf16>
+  %4 = rock.store %3 to %arg1 by set : tensor<16384xf16> -> tensor<16384xf16> to tensor<16384xf16>
+  return %4 : tensor<16384xf16>
+}
+
+// -----
+
+// Inputs transposed in different ways cannot all be contiguous in one tile,
+// so the row length that covers the most bytes wins. Two inputs want rows of
+// 1024 against one that wants 64: the result becomes 8 rows of 1024, and the
+// tile takes all 8.
+// CHECK-LABEL: func.func @map_2d_inputs_vote_by_bytes
+// CHECK-SAME: rock.grid_size = 32 : i32
+// CHECK-SAME: rowsPerBlock = 8, colsPerBlock = 32
+// CHECK: rock.transform %arg3 by {{.*}}Unmerge{8, 1024} ["row", "col"]
+// CHECK: rock.load_marker {{.*}} : tensor<8x1024xf32> -> tensor<8x32xf32>
+#vote_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{64, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64, 8, 16] -> [8192]>
+#vote_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 64 + d2) * 8 + d3)> by [<Unmerge{16, 64, 8} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 16, 64, 8] -> [8192]>
+#vote_2 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 64] -> [1, 64, 8, 16]>
+#vote_3 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d2, d3, d1)> by [<PassThrough ["dim0", "dim3", "dim1", "dim2"] at [0, 1, 2, 3] -> ["dim0", "dim3", "dim1", "dim2"] at [0, 3, 1, 2]>] bounds = [1, 8, 16, 64] -> [1, 16, 64, 8]>
+#vote_4 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 1024, (d0 floordiv 64) mod 16, d0 mod 64)> by [<Merge{1, 8, 16, 64} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8192] -> [1, 8, 16, 64]>
+
+func.func @map_2d_inputs_vote_by_bytes(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<8192xf32>, %arg3: tensor<8192xf32>) -> tensor<8192xf32> attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #vote_0 : tensor<8192xf32> to tensor<1x64x8x16xf32>
+  %1 = rock.transform %arg1 by #vote_1 : tensor<8192xf32> to tensor<1x16x64x8xf32>
+  %2 = rock.transform %arg2 by #vote_1 : tensor<8192xf32> to tensor<1x16x64x8xf32>
+  %3 = rock.transform %0 by #vote_2 : tensor<1x64x8x16xf32> to tensor<1x8x16x64xf32>
+  %4 = rock.transform %1 by #vote_3 : tensor<1x16x64x8xf32> to tensor<1x8x16x64xf32>
+  %5 = rock.transform %2 by #vote_3 : tensor<1x16x64x8xf32> to tensor<1x8x16x64xf32>
+  %6 = rock.transform %3 by #vote_4 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %7 = rock.transform %4 by #vote_4 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %8 = arith.addf %6, %7 : tensor<8192xf32>
+  %9 = rock.transform %5 by #vote_4 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %10 = arith.addf %8, %9 : tensor<8192xf32>
+  %11 = rock.store %10 to %arg3 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %11 : tensor<8192xf32>
+}
+
+// -----
+
+// Several outputs share the 2-D tile as they share the flat one: the stores
+// take the same tile view, each onto its own destination viewed as rows.
+// CHECK-LABEL: func.func @map_2d_two_outputs
+// CHECK-SAME: rock.grid_size = 8 : i32
+// CHECK-SAME: rowsPerBlock = 32, colsPerBlock = 32
+// CHECK-DAG: %[[D0:.*]] = rock.transform %arg2 by {{.*}}Unmerge{128, 64} ["row", "col"]
+// CHECK-DAG: %[[D1:.*]] = rock.transform %arg3 by {{.*}}Unmerge{128, 64} ["row", "col"]
+// CHECK-DAG: %[[SM0:.*]] = rock.store_marker {{.*}} : tensor<32x32xf32> -> tensor<128x64xf32>
+// CHECK-DAG: %[[SM1:.*]] = rock.store_marker {{.*}} : tensor<32x32xf32> -> tensor<128x64xf32>
+// CHECK-DAG: rock.store %[[SM0]] to %[[D0]]
+// CHECK-DAG: rock.store %[[SM1]] to %[[D1]]
+#two2d_0 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 8 + d2) * 16 + d3)> by [<Unmerge{64, 8, 16} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64, 8, 16] -> [8192]>
+#two2d_1 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> ((d1 * 16 + d2) * 64 + d3)> by [<Unmerge{8, 16, 64} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 8, 16, 64] -> [8192]>
+#two2d_2 = #rock.transform_map<affine_map<(d0, d1, d2, d3) -> (d0, d3, d1, d2)> by [<PassThrough ["dim0", "dim2", "dim3", "dim1"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim3", "dim1"] at [0, 2, 3, 1]>] bounds = [1, 8, 16, 64] -> [1, 64, 8, 16]>
+#two2d_3 = #rock.transform_map<affine_map<(d0) -> (0, d0 floordiv 1024, (d0 floordiv 64) mod 16, d0 mod 64)> by [<Merge{1, 8, 16, 64} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8192] -> [1, 8, 16, 64]>
+
+func.func @map_2d_two_outputs(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<8192xf32>, %arg3: tensor<8192xf32>) -> (tensor<8192xf32>, tensor<8192xf32>) attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by #two2d_0 : tensor<8192xf32> to tensor<1x64x8x16xf32>
+  %1 = rock.transform %arg1 by #two2d_1 : tensor<8192xf32> to tensor<1x8x16x64xf32>
+  %2 = rock.transform %0 by #two2d_2 : tensor<1x64x8x16xf32> to tensor<1x8x16x64xf32>
+  %3 = rock.transform %2 by #two2d_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %4 = math.absf %3 : tensor<8192xf32>
+  %5 = rock.transform %1 by #two2d_3 : tensor<1x8x16x64xf32> to tensor<8192xf32>
+  %6 = arith.addf %4, %5 : tensor<8192xf32>
+  %7 = rock.store %4 to %arg2 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  %8 = rock.store %6 to %arg3 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %7, %8 : tensor<8192xf32>, tensor<8192xf32>
+}
+
+// -----
+
+// A smaller output rides along in the 2-D tile of a larger one. The matrix
+// decides the rows of 64; the 64-element row is one such row, padded out to
+// the 128 the grid covers, so the padding again masks it to what it has.
+// CHECK-LABEL: func.func @map_2d_outputs_of_different_sizes
+// CHECK-SAME: rock.grid_size = 8 : i32
+// CHECK-SAME: rowsPerBlock = 32, colsPerBlock = 32
+// CHECK-DAG: %[[BIG:.*]] = rock.transform %arg3 by {{.*}}Unmerge{128, 64} ["row", "col"]
+// CHECK-DAG: %[[ROW:.*]] = rock.transform %arg2 by {{.*}}Unmerge{1, 64} ["row", "col"]
+// CHECK-DAG: %[[SMALL:.*]] = rock.transform %[[ROW]] by {{.*}}Pad{0, 127, 0, 0}{{.*}} : tensor<1x64xf32> to tensor<128x64xf32>
+// CHECK-DAG: rock.store {{.*}} to %[[SMALL]] by set : tensor<128x64xf32> -> tensor<64xf32> to tensor<128x64xf32>
+// CHECK-DAG: rock.store {{.*}} to %[[BIG]] by set : tensor<128x64xf32> -> tensor<8192xf32> to tensor<128x64xf32>
+#sizes2d_0 = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 128 + d1)> by [<Unmerge{64, 128} ["exp0", "exp1"] at [0, 1] -> ["dim0"] at [0]>] bounds = [64, 128] -> [8192]>
+#sizes2d_1 = #rock.transform_map<affine_map<(d0, d1) -> (d1)> by [<Unmerge{64} ["exp1"] at [1] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 64] -> [64]>
+#sizes2d_2 = #rock.transform_map<affine_map<(d0, d1) -> (0, d1)> by [<Broadcast{1} ["dim0"] at [0] -> ["dim0"] at [0]>, <PassThrough ["dim1"] at [1] -> ["dim1"] at [1]>] bounds = [128, 64] -> [1, 64]>
+#sizes2d_3 = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 64, d0 mod 64)> by [<Merge{128, 64} ["dim0"] at [0] -> ["col0", "col1"] at [0, 1]>] bounds = [8192] -> [128, 64]>
+#sizes2d_4 = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["dim1", "dim0"] at [0, 1] -> ["dim1", "dim0"] at [1, 0]>] bounds = [128, 64] -> [64, 128]>
+
+func.func @map_2d_outputs_of_different_sizes(%arg0: tensor<64xf32>, %arg1: tensor<8192xf32>, %arg2: tensor<64xf32>, %arg3: tensor<8192xf32>) -> (tensor<64xf32>, tensor<8192xf32>) attributes {rock.arch = "gfx942", rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg1 by #sizes2d_0 : tensor<8192xf32> to tensor<64x128xf32>
+  %1 = rock.transform %arg0 by #sizes2d_1 : tensor<64xf32> to tensor<1x64xf32>
+  %2 = rock.transform %1 by #sizes2d_2 : tensor<1x64xf32> to tensor<128x64xf32>
+  %3 = rock.transform %2 by #sizes2d_3 : tensor<128x64xf32> to tensor<8192xf32>
+  %4 = math.absf %3 : tensor<8192xf32>
+  %5 = math.absf %arg0 : tensor<64xf32>
+  %6 = rock.transform %0 by #sizes2d_4 : tensor<64x128xf32> to tensor<128x64xf32>
+  %7 = rock.transform %6 by #sizes2d_3 : tensor<128x64xf32> to tensor<8192xf32>
+  %8 = arith.addf %4, %7 : tensor<8192xf32>
+  %9 = rock.store %5 to %arg2 by set : tensor<64xf32> -> tensor<64xf32> to tensor<64xf32>
+  %10 = rock.store %8 to %arg3 by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %9, %10 : tensor<64xf32>, tensor<8192xf32>
+}

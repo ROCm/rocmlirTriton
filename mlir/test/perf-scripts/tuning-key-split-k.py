@@ -207,8 +207,16 @@ class E4M3ScaleBlockSizeTest(unittest.TestCase):
         self.assertEqual(inferred.quant_block_size, 16)
         self.assertIn("-quantBlockSize 16", inferred.to_command_line())
 
+        # Block 32 (v_wmma_scale) is legal too and must round-trip as given.
+        block32 = self._parse(raw.replace("-quantBlockSize 16", "-quantBlockSize 32"))
+        self.assertEqual(block32.quant_block_size, 32)
+        self.assertIn("-quantBlockSize 32", block32.to_command_line())
+        self.assertIn("-quantBlockSize 32",
+                      block32.generate_problem_commandline(kernel_repeats=None))
+
+        # No scaled WMMA instruction exists for other block sizes.
         with self.assertRaises(ValueError):
-            self._parse(raw.replace("-quantBlockSize 16", "-quantBlockSize 32"))
+            self._parse(raw.replace("-quantBlockSize 16", "-quantBlockSize 64"))
 
     def test_e8m0_block_size_is_preserved_when_present(self):
         raw = ("-t f4E2M1FN -out_datatype f32 -transA false -transB false -transO false "

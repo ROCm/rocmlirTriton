@@ -57,6 +57,9 @@ DIRECTIONS = ['-F 1', '-F 2']
 LAYOUTS = ['NHWC', 'NCHW']
 
 DATA_TYPES_GEMM = ['f32', 'f16', 'bf16', 'i8', 'fp8', 'f4E2M1FN']
+# Mixed fp8/fp4 scaled GEMMs, as rocmlir-gen -t spells them. Accepted for a given
+# problem, but not part of the default sweeps over DATA_TYPES_GEMM.
+DATA_TYPES_GEMM_MIXED_SCALED = ['fp8_f4E2M1FN', 'bf8_f4E2M1FN', 'f4E2M1FN_fp8', 'f4E2M1FN_bf8']
 DATA_TYPES_GEMM_SCALES = ['f32', 'f8E8M0FNU', 'f8E4M3FN']
 DATA_TYPES_ATTENTION = ['i8', 'f32', 'f16', 'bf16']
 DATA_TYPES_GEMM_GEMM = ['f32', 'f16', 'bf16']
@@ -83,7 +86,12 @@ OUTPUT_DATA_TYPES_MAP = {
     'fp8_bf8': 'f32',
     'bf8_fp8': 'f32',
     'bf8_bf8': 'f32',
-    'f4E2M1FN': 'f32'
+    'f4E2M1FN': 'f32',
+    # Mixed fp8/fp4 scaled GEMMs
+    'fp8_f4E2M1FN': 'f32',
+    'bf8_f4E2M1FN': 'f32',
+    'f4E2M1FN_fp8': 'f32',
+    'f4E2M1FN_bf8': 'f32'
 }
 # rocmlir-gen host-harness kernel repeat count (--kernel-repeats, used with -ph).
 MLIR_N_REPEATS = 100
@@ -1692,7 +1700,7 @@ class GemmConfiguration(PerfConfiguration):
                  num_chiplets: int = 0,
                  perf_config: str = '',
                  supports_split_k: bool = True):
-        if dtype not in DATA_TYPES_GEMM:
+        if dtype not in DATA_TYPES_GEMM + DATA_TYPES_GEMM_MIXED_SCALED:
             raise ValueError(f"Invalid datatype: {dtype}")
 
         if scale_a_dtype is not None and scale_a_dtype not in DATA_TYPES_GEMM_SCALES:
@@ -1703,12 +1711,14 @@ class GemmConfiguration(PerfConfiguration):
             raise ValueError(
                 f"Invalid scale_b_dtype: {scale_b_dtype}. Must be one of {DATA_TYPES_GEMM_SCALES}")
 
-        # rocmlir-gen's default block is 32, which the E4M3 verifier rejects.
+        # E4M3 scales work at block 16 (v_wmma_scale16) or 32 (v_wmma_scale).
+        # Keys from before block 32 was allowed may omit the block size; those
+        # were tuned at 16, so keep that instead of rocmlir-gen's default 32.
         if scale_a_dtype == 'f8E4M3FN' or scale_b_dtype == 'f8E4M3FN':
             if quant_block_size is None:
                 quant_block_size = 16
-            elif quant_block_size != 16:
-                raise ValueError("f8E4M3FN scales require quantBlockSize 16")
+            elif quant_block_size not in (16, 32):
+                raise ValueError("f8E4M3FN scales require quantBlockSize 16 or 32")
 
         self.datatype = dtype
         self.out_dtype = out_dtype

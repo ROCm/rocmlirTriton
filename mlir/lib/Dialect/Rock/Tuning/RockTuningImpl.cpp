@@ -1526,6 +1526,13 @@ static std::optional<StringLiteral> getTuningF8TypeStr(Type type) {
   return std::nullopt;
 }
 
+// Scaled GEMMs can also mix fp8 with fp4, as rocmlir-gen's -t fp8_f4E2M1FN
+static std::optional<StringLiteral> getTuningScaledTypeStr(Type type) {
+  if (isa<Float4E2M1FNType>(type))
+    return StringLiteral("f4E2M1FN");
+  return getTuningF8TypeStr(type);
+}
+
 static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
                                          SmallVectorImpl<char> &out) {
   int64_t numCU = rock::getNumCUValue(gemmIF);
@@ -1650,8 +1657,9 @@ static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
                isa<Float4E2M1FNType>(elemTypeB)) {
       problemOS << "f4E2M1FN";
     } else {
-      auto aString = getTuningF8TypeStr(elemTypeA);
-      auto bString = getTuningF8TypeStr(elemTypeB);
+      auto typeStr = isScaledGemm ? getTuningScaledTypeStr : getTuningF8TypeStr;
+      auto aString = typeStr(elemTypeA);
+      auto bString = typeStr(elemTypeB);
       if (aString && bString)
         problemOS << llvm::formatv("{0}_{1}", *aString, *bString);
       else
@@ -1733,9 +1741,9 @@ static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
       } else {
         problemOS << "false" << sep;
       }
-      // rocmlir-gen defaults this to 32. E4M3 scales are only legal at 16, so
-      // the problem string has to carry the value or a replay fails
-      // verification.
+      // rocmlir-gen defaults this to 32. The block size selects the scaled
+      // instruction (block 16 or 32), so the problem string has to carry it
+      // or a replay tunes a different kernel.
       if (rGemmOp.getQuantBlockSize().has_value()) {
         problemOS << "-quantBlockSize " << rGemmOp.getQuantBlockSize().value()
                   << sep;

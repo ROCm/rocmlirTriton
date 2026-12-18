@@ -44,6 +44,15 @@ mlir::rock::chooseNonGemmParams(MLIRContext *ctx, Type elemType, bool hasReduce,
   // under no such obligation, and a tile past the budget would only mean
   // fewer blocks each doing more, so it stops there.
   int64_t cap = hasReduce ? maxTileCols : budget;
+  // A map with rows is tiled in 2-D so that an input read through a transpose
+  // is contiguous down the rows while the result is along the columns. Its
+  // tile has a fixed area, square unless the view is narrower, the fastest of
+  // those measured: the cost is the workgroup count and the LDS round trip
+  // between the two layouts, not the width of one load.
+  if (!hasReduce && numRows > 1) {
+    cap = elemType.getIntOrFloatBitWidth() >= 32 ? 32 : 64;
+    budget = cap * cap;
+  }
   int64_t colsPerBlock =
       std::min<int64_t>(llvm::bit_ceil(static_cast<uint64_t>(numCols)),
                         llvm::bit_ceil(static_cast<uint64_t>(cap)));

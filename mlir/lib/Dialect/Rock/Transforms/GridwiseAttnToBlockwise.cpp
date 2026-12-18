@@ -1578,10 +1578,12 @@ struct GridwiseAttentionRewritePattern
       // Apply splitKV transforms if needed
       // This transforms the GEMM0 output from [B*H, SeqQ, SeqK] to
       // [B*H*splitKV, SeqQ, SeqK/splitKV] to match the preSoftmax inputs.
+      // Build them from the shape after undo-GQA, since that is what they go
+      // below. With GQA, unpaddedShape is still [B*H_kv, SeqQ*repeat, SeqK].
       ArrayAttr gemm0OutFusionView = gemm0OutTileViewUnPadded;
       if (splitKV > 1 && op.getPreSoftmaxHasSplitKVTransforms()) {
         ArrayAttr splitKVTransforms = createSplitKVTransformsForGemm0Out(
-            rewriter, loc, unpaddedShape, splitKV);
+            rewriter, loc, getLowerShape(gemm0OutTileViewUnPadded), splitKV);
         gemm0OutFusionView = prependUpperViews(
             rewriter, gemm0OutTileViewUnPadded, splitKVTransforms);
       }
