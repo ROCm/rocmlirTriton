@@ -23,15 +23,15 @@ class HipError(IntEnum):
 
 
 DEVICES = [
-    (b"gfx942:sramecc+:xnack-", 304),
-    (b"gfx1170", 4),
+    ("gfx942:sramecc+:xnack-", 304),
+    ("gfx1170", 4),
 ]
 
 
 class HipDeviceProperties:
 
     def __init__(self):
-        self.gcnArchName = b""
+        self.gcnArchName = ""
         self.multiProcessorCount = 0
 
 
@@ -39,13 +39,13 @@ def get_device_count():
     return HipError.hipSuccess, len(DEVICES)
 
 
-def get_device_properties(props, device):
+def get_device_properties(device):
+    props = HipDeviceProperties()
     props.gcnArchName, props.multiProcessorCount = DEVICES[device]
-    return HipError.hipSuccess,
+    return HipError.hipSuccess, props
 
 
 mock_hip = types.SimpleNamespace(hipError_t=HipError,
-                                 hipDeviceProp_t=HipDeviceProperties,
                                  hipGetDeviceCount=get_device_count,
                                  hipGetDeviceProperties=get_device_properties)
 hip_package = types.ModuleType("hip")
