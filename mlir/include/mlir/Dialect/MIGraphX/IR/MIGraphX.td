@@ -488,17 +488,17 @@ def MIGraphX_QuantDotOp
       Arguments<(ins MIXRShapedOf<QuantDotInTypes>:$in_a,
           MIXRShapedOf<QuantDotInTypes>:$in_b,
           Optional<MIXRShapedOf<QuantDotScaleTypes>>:$scaleA,
-          Optional<MIXRShapedOf<QuantDotScaleTypes>>:$scaleB,
-          OptionalAttr<ConfinedAttr<
-              I64Attr, [IntIsOneOf<[16, 32]>]>>:$block_size)>,
+          Optional<MIXRShapedOf<QuantDotScaleTypes>>:$scaleB)>,
       Results<(outs MIXRShapedOf<QuantDotOutTypes>:$output)> {
   let summary = "Dot product of quantized tensors";
   let description = [{
     The `migraphx.quant_dot` op computes the dot product of two tensors. This operation is used when converting MIGraphX IR's quant_dot operation to MIGraphX Dialect. 
     Usually `migraphx.quant_dot` operations have QuantizeLinear and DequantizeLinear operations to convert data types from higher precision to lower precision.  
     `migraphx.quant_dot` operation is also used for "scaled" GEMMs. Their
-    scales come broadcast to the shapes of A and B; `block_size` is the number
-    of consecutive values along K that share one scale: 16 or 32 (32 when absent).
+    scales come broadcast to the shapes of A and B, as a `multibroadcast` of
+    [.., K/block, 1, ..] to [.., K/block, block, ..] followed by a `reshape`.
+    The number of consecutive values along K that share one scale (16 or 32) is
+    the `block` of that broadcast; 32 when the scale isn't built that way.
   }];
   let assemblyFormat = [{
     $in_a (`scaled` `by` $scaleA^)? `,` $in_b (`scaled` `by` $scaleB^)? attr-dict
