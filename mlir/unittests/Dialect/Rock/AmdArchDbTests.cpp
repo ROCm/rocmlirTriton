@@ -252,6 +252,21 @@ TEST(AmdArchDbTest, LastLevelCacheSizeWithTriple) {
   EXPECT_EQ(getLastLevelCacheSize("amdgcn-amd-amdhsa:gfx942"), 256 * kMiB);
 }
 
+// --- getDramInterleaveBytes ---
+
+TEST(AmdArchDbTest, DramInterleaveBytes) {
+  constexpr int64_t kKiB = 1024;
+  EXPECT_EQ(getDramInterleaveBytes("gfx1102"), 2 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx1150"), 2 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx1200"), 2 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx1100"), 4 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx1151"), 4 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx1201"), 4 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx942"), 4 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("gfx950"), 4 * kKiB);
+  EXPECT_EQ(getDramInterleaveBytes("amdgcn-amd-amdhsa:gfx1151"), 4 * kKiB);
+}
+
 // --- getMatrixAccelKind ---
 
 TEST(AmdArchDbTest, MatrixAccelMfma) {
