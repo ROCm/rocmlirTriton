@@ -1,36 +1,36 @@
-# The base rocm/mlir image is published with a major.minor tag (rocm7.2) by
-# build-dockerfile.sh, so the FROM tag tracks that; ROCM_VERSION carries the
-# full point release used for ROCM_PATH.
-ARG ROCM_BASE_TAG=rocm7.2
-FROM rocm/mlir:${ROCM_BASE_TAG}-latest
-ARG ROCM_VERSION=7.2.4
-ARG ROCM_PATH=/opt/rocm-${ROCM_VERSION}
+FROM rocm/mlir:rocm10.2-latest
+
+ARG ROCM_VERSION=10.2
+ARG MIGRAPHX_REF=develop
 
 # The base image ends as the unprivileged "ubuntu" user; install as root and
 # switch back at the end.
 USER root
-
-# --------------------- Section 4: MIGraphX dependencies ---------------
 WORKDIR /MIGraphXDeps
-RUN pip3 install setuptools wheel
-# onnx 1.17.0 matches MIGraphX's tools/requirements-py.txt pin for
-# python_version>=3.11 (Ubuntu 24.04 ships Python 3.12) and has a prebuilt
-# cp312 wheel; the older 1.14.1 pin has no 3.12 wheel and fails to build.
-RUN pip3 install onnx==1.17.0 onnxruntime
-RUN pip3 install https://github.com/RadeonOpenCompute/rbuild/archive/master.tar.gz
-ENV MIGRAPHX_REF=develop
-RUN wget https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/requirements.txt \
-    && wget https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/dev-requirements.txt \
-    && wget https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/rbuild.ini
-RUN echo $(git ls-remote https://github.com/ROCm/AMDMIGraphX ${MIGRAPHX_REF}) > migraphx-deps-commit-hash
-RUN rbuild prepare -d $PWD -s develop --cxx=/opt/rocm/llvm/bin/clang++ --cc=/opt/rocm/llvm/bin/clang
-# Remove rocMLIR version as per MIGraphX requirements
-# as this image is being used for CI with tip of rocMLIR
-# that will be built in the job.
-RUN cget remove -p $PWD ROCm/rocMLIR -y
+
+# Install cmake 3.31
+RUN apt remove --autoremove -y cmake && pip3 install 'cmake<4.0'
+
+# Install build/test tools
+RUN apt install -y --no-install-recommends \
+  make \
+  amdrocm-blas${ROCM_VERSION} amdrocm-blas-dev${ROCM_VERSION} \
+  amdrocm-dnn${ROCM_VERSION} amdrocm-dnn-dev${ROCM_VERSION} \
+  python3-setuptools python3-wheel && \
+  pip3 install onnxruntime https://github.com/RadeonOpenCompute/rbuild/archive/master.tar.gz
+
+RUN curl -fLO https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/requirements.txt && \
+  curl -fLO https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/dev-requirements.txt && \
+  curl -fLO https://raw.githubusercontent.com/ROCm/AMDMIGraphX/${MIGRAPHX_REF}/rbuild.ini
+  
+# Build and install dependencies (except rocmlirTriton)
+RUN sed -i -e 's/\[develop\]/\0\nignore =\n    ROCm\/rocmlirTriton/' rbuild.ini && \
+  rbuild prepare -d $PWD -s develop
+
 # Download models for testing
-RUN wget https://github.com/onnx/models/raw/ba629906dd91872def671e70177c5544e0ea9e02/vision/classification/resnet/model/resnet50-v1-7.onnx
-RUN wget https://github.com/stefankoncarevic/Onnx_models/raw/master/bert_base_cased_1.onnx
-RUN wget https://github.com/stefankoncarevic/Onnx_models/raw/master/distilgpt2_1.onnx
-WORKDIR /
+RUN curl -fLO https://github.com/onnx/models/raw/ba629906dd91872def671e70177c5544e0ea9e02/vision/classification/resnet/model/resnet50-v1-7.onnx && \
+  curl -fLO https://github.com/stefankoncarevic/Onnx_models/raw/master/bert_base_cased_1.onnx && \
+  curl -fLO https://github.com/stefankoncarevic/Onnx_models/raw/master/distilgpt2_1.onnx
+
 USER ubuntu
+WORKDIR /
