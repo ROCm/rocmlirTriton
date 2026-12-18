@@ -30,8 +30,8 @@ void buildProject(String target, String cmakeOpts) {
     timeout(time: 60, activity: true, unit: 'MINUTES') {
         // Collapse multi-line Groovy strings into a single line for cmake.sh
         sh """
-            export CXX_COMPILER=/opt/rocm/llvm/bin/clang++
-            export C_COMPILER=/opt/rocm/llvm/bin/clang
+            export CXX_COMPILER=\$ROCM_PATH/llvm/bin/clang++
+            export C_COMPILER=\$ROCM_PATH/llvm/bin/clang
             bash cmake.sh ${cmakeOpts.replaceAll('\\s+', ' ').trim()}
         """
         dir('build') {
@@ -436,7 +436,7 @@ void showEnv() {
 
 String dockerImage() {
     // If this is being changed please change Dockerfile.migraphx-ci's base image as well
-    return 'rocm/mlir:rocm7.2-latest'
+    return 'ilango100/rmt:latest'
 }
 
 String dockerImageCIMIGraphX() {
