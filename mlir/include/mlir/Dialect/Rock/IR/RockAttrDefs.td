@@ -685,9 +685,10 @@ def Rock_NonGemmParams : Rock_Attr<"NonGemmParams"> {
     That shape is the whole schedule, because `tritongpu-coalesce` derives the
     blocked layout of the load from it and that layout is what decides whether
     a `tt.reduce` combines in registers, across the lanes of a wave, or
-    through LDS. For a kernel with no reduce `rowsPerBlock` must be 1: with no
+    through LDS. For a kernel with no reduce `rowsPerBlock` is 1: with no
     cross-lane combine to pay for, rows buy nothing and only cap the vector
-    width.
+    width. The exception is a map that reads an input through a transpose,
+    which is tiled in 2-D so that the input is contiguous along the rows.
 
     A `colsPerBlock` smaller than the reduced extent means the lowering has to
     walk the reduced axis a chunk at a time, in an `scf.for` that carries the

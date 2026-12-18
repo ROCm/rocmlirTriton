@@ -256,7 +256,7 @@ mlir::rock::getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
   };
   bool e4m3Scale = isE4M3Scale(scaleAType) || isE4M3Scale(scaleBType);
   int wmmaVersion = rock::getWmmaVersion(isaFamily);
-  if (e4m3Scale && wmmaVersion != 3)
+  if (e4m3Scale && !archSupportsE4M3BlockScales(arch))
     return MatrixAccelKind::None;
 
   // Check MFMA support (CDNA architectures)
@@ -440,6 +440,11 @@ bool mlir::rock::archSupportsScaledGemm(StringRef arch) {
       return true;
   }
   return false;
+}
+
+bool mlir::rock::archSupportsE4M3BlockScales(StringRef arch) {
+  auto [isaFamily, _] = getArch(arch);
+  return rock::getWmmaVersion(isaFamily) == 3;
 }
 
 bool mlir::rock::archSupportsNonKPackedScaledInput(StringRef arch) {

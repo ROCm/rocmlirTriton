@@ -620,6 +620,58 @@ func.func @test_scaled_gemm_mixed_f8_f4_scale16(
 
 // -----
 
+// Test: the fp4 x fp4 E4M3 case above at quantBlockSize 32 (v_wmma_scale).
+// K = 64 is packed to 32 i8, and each row has 64 / 32 = 2 scales. The
+// scales stay f8E4M3FN.
+
+// CHECK-LABEL: @test_scaled_gemm_e4m3_scale_block32
+// CHECK-SAME: (%[[A:.*]]: tensor<64x32xi8>, %[[B:.*]]: tensor<32x64xi8>, %[[C:.*]]: tensor<64x64xf32>, %[[SA:.*]]: tensor<64x2xf8E4M3FN>, %[[SB:.*]]: tensor<64x2xf8E4M3FN>)
+//      CHECK:   tt.dot_scaled %[[A]] scale %[[SA]], %[[B]] scale %[[SB]], %[[C]]
+// CHECK-SAME:     lhs = e2m1 rhs = e2m1
+// CHECK-SAME:     tensor<64x2xf8E4M3FN> * tensor<32x64xi8>, tensor<64x2xf8E4M3FN>
+//  CHECK-NOT:   rock.blockwise_gemm
+func.func @test_scaled_gemm_e4m3_scale_block32(
+    %a: tensor<64x32xi8>, %b: tensor<32x64xi8>,
+    %c: tensor<64x64xf32>,
+    %scaleA: tensor<64x2xf8E4M3FN>, %scaleB: tensor<64x2xf8E4M3FN>) -> tensor<64x64xf32>
+    attributes {rock.arch = "gfx1250", rock.kernel} {
+  %result = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
+    {quantBlockSize = 32 : i64,
+     matrixAOrigElemType = f4E2M1FN,
+     matrixBOrigElemType = f4E2M1FN}
+    : tensor<64x32xi8> scaled by tensor<64x2xf8E4M3FN>,
+      tensor<32x64xi8> scaled by tensor<64x2xf8E4M3FN>,
+      tensor<64x64xf32> -> tensor<64x64xf32>
+  return %result : tensor<64x64xf32>
+}
+
+// -----
+
+// Test: the mixed fp8 x fp4 case above at quantBlockSize 32. E8M0 (i8) stays
+// on the fp8 side and f8E4M3FN on the fp4 side.
+
+// CHECK-LABEL: @test_scaled_gemm_mixed_f8_f4_e4m3_block32
+// CHECK-SAME: (%[[A:.*]]: tensor<64x64xf8E4M3FN>, %[[B:.*]]: tensor<32x64xi8>, %[[C:.*]]: tensor<64x64xf32>, %[[SA:.*]]: tensor<64x2xi8>, %[[SB:.*]]: tensor<64x2xf8E4M3FN>)
+//      CHECK:   tt.dot_scaled %[[A]] scale %[[SA]], %[[B]] scale %[[SB]], %[[C]]
+// CHECK-SAME:     lhs = e4m3 rhs = e2m1
+// CHECK-SAME:     tensor<64x2xi8> * tensor<32x64xi8>, tensor<64x2xf8E4M3FN>
+//  CHECK-NOT:   rock.blockwise_gemm
+func.func @test_scaled_gemm_mixed_f8_f4_e4m3_block32(
+    %a: tensor<64x64xf8E4M3FN>, %b: tensor<32x64xi8>,
+    %c: tensor<64x64xf32>,
+    %scaleA: tensor<64x2xi8>, %scaleB: tensor<64x2xf8E4M3FN>) -> tensor<64x64xf32>
+    attributes {rock.arch = "gfx1250", rock.kernel} {
+  %result = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
+    {quantBlockSize = 32 : i64,
+     matrixBOrigElemType = f4E2M1FN}
+    : tensor<64x64xf8E4M3FN> scaled by tensor<64x2xi8>,
+      tensor<32x64xi8> scaled by tensor<64x2xf8E4M3FN>,
+      tensor<64x64xf32> -> tensor<64x64xf32>
+  return %result : tensor<64x64xf32>
+}
+
+// -----
+
 // Test: Scaled GEMM with i8 data (packed f4E2M1FN) and matrixAOrigElemType/matrixBOrigElemType.
 // The original f4E2M1FN type maps to e2m1 in tt.dot_scaled.
 // matrixAKPack=true, matrixBKPack=false tests asymmetric packing.

@@ -206,3 +206,27 @@ func.func @quant_dot_with_both_scales_f32_kernel(
      -> !migraphx.shaped<1x16x16xf32, 256x16x1>
   return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
 }
+
+// -----
+
+// f8E4M3FN scales are used as they are, without a round trip through f8E8M0FNU
+// CHECK-LABEL: func.func @quant_dot_fp8_fp4_e4m3_scales
+// CHECK-NOT: to <1x512x16xf8E8M0FNU
+// CHECK: migraphx.convert %{{.*}} : <1x512x16xf8E4M3FN, 8192x16x1> to <1x512x16xf32, 8192x16x1>
+// CHECK: migraphx.dot
+func.func @quant_dot_fp8_fp4_e4m3_scales(
+  %arg0: !migraphx.shaped<1x16x512xf8E4M3FN, 8192x512x1>,
+  %arg1: !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1>,
+  %arg2: !migraphx.shaped<1x16x512xf8E8M0FNU, 8192x512x1>,
+  %arg3: !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>
+) -> !migraphx.shaped<1x16x16xf32, 256x16x1> {
+  %0 = migraphx.quant_dot
+       %arg0 scaled by %arg2,
+       %arg1 scaled by %arg3 {block_size = 16 : i64}
+     : !migraphx.shaped<1x16x512xf8E4M3FN, 8192x512x1> scaled by
+       !migraphx.shaped<1x16x512xf8E8M0FNU, 8192x512x1>,
+       !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1> scaled by
+       !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>
+     -> !migraphx.shaped<1x16x16xf32, 256x16x1>
+  return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
+}

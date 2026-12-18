@@ -574,11 +574,12 @@ func.func @gemm_scaled_missing_quantblocksize(%a: tensor<64x128xf4E2M1FN>, %b: t
   func.return
 }
 
-// Test case: E4M3 scales require quantBlockSize 16
+// Test case: f8 x f8 cannot use f8E4M3FN scales at block 32 either. The block
+// size is legal, so the type-pair rule rejects it.
 func.func @gemm_e4m3_scale_block_32(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf8E4M3FN>,
                                   %scaleA: tensor<64x4xf8E4M3FN>,
                                   %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
     : tensor<64x128xf8E4M3FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf8E4M3FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
   func.return
@@ -696,21 +697,21 @@ func.func @gemm_scaleB_transposed_k_mismatch(%a: tensor<2x64x128xf4E2M1FN>, %b: 
   func.return
 }
 
-// The block-size rule fires before the type-pair check. fp4 x fp4 with a
-// mixed E8M0/E4M3 scale pair is illegal even at quantBlockSize 16.
+// fp4 x fp4 with a mixed E8M0/E4M3 scale pair is illegal at both block sizes.
+// Block 32 is legal, so the type-pair rule rejects it.
 func.func @gemm_e4m3_scaleA_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
-  %scaleA: tensor<64x4xf8E4M3FN>, %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "##TOKEN_ARCH##"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  %scaleA: tensor<64x4xf8E4M3FN>, %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
   : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
   func.return
 }
 
-// The block-size rule fires before the type-pair check. fp4 x fp4 with a
-// mixed E8M0/E4M3 scale pair is illegal even at quantBlockSize 16.
+// fp4 x fp4 with a mixed E8M0/E4M3 scale pair is illegal at both block sizes.
+// Block 32 is legal, so the type-pair rule rejects it.
 func.func @gemm_e4m3_scaleB_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
-  %scaleA: tensor<64x4xf8E8M0FNU>, %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "##TOKEN_ARCH##"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  %scaleA: tensor<64x4xf8E8M0FNU>, %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
   : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
   func.return
@@ -795,61 +796,123 @@ func.func @gemm_e4m3_scale_one_side_f8_f8_block_16(%a: tensor<64x128xf8E4M3FN>, 
   func.return
 }
 
-// The legal block-16 E4M3 pairs (cases T10 to T14 of
-// rocmlir-driver/scaled_wmma16_assembly.mlir) at quantBlockSize 32, cases NB10
-// to NB14. Each passes at block 16, so the block size alone causes the error.
-// This is an RMT limitation, not an ISA rule: gfx1250's v_wmma_scale takes
-// E4M3 scales on fp4 operands, and Triton runs these pairs at block 32. These
-// cases are expected to change if RMT adds E4M3 at block 32.
+// Cases N1 to N3 at quantBlockSize 32 (NB1 to NB3). Block 32 is legal for
+// E4M3, so the type-pair rule rejects the E4M3 scale on the f8 side.
 
-// Case NB10. Mixed f8 x f4 with the E4M3 scale on the f4 side (T10 at block 32).
-func.func @gemm_e4m3_scale_on_f4_side_of_f8_f4_block_32(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf4E2M1FN>,
-                                  %scaleA: tensor<64x4xf8E8M0FNU>,
-                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
-  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
-    : tensor<64x128xf8E4M3FN> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
-  func.return
-}
-
-// Case NB11. As case NB10 with bf8 on the f8 side (T11 at block 32).
-func.func @gemm_e4m3_scale_on_f4_side_of_bf8_f4_block_32(%a: tensor<64x128xf8E5M2>, %b: tensor<128x32xf4E2M1FN>,
-                                  %scaleA: tensor<64x4xf8E8M0FNU>,
-                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
-  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
-    : tensor<64x128xf8E5M2> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
-  func.return
-}
-
-// Case NB12. The mirror of case NB10: mixed f4 x f8, E4M3 scale on the f4
-// side (T12 at block 32).
-func.func @gemm_e4m3_scale_on_f4_side_of_f4_f8_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf8E4M3FN>,
+// Case NB1. Case N1 at block 32.
+func.func @gemm_e4m3_scale_on_f8_side_of_f8_f4_block_32(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf4E2M1FN>,
                                   %scaleA: tensor<64x4xf8E4M3FN>,
                                   %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
-    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf8E4M3FN> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
+    : tensor<64x128xf8E4M3FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
   func.return
 }
 
-// Case NB13. As case NB12 with bf8 on the f8 side (T13 at block 32).
-func.func @gemm_e4m3_scale_on_f4_side_of_f4_bf8_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf8E5M2>,
-                                  %scaleA: tensor<64x4xf8E4M3FN>,
-                                  %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+// Case NB2. Case N2 at block 32.
+func.func @gemm_e4m3_scale_on_f8_side_of_f4_f8_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf8E4M3FN>,
+                                  %scaleA: tensor<64x4xf8E8M0FNU>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
-    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf8E5M2> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf8E4M3FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
   func.return
 }
 
-// Case NB14. fp4 x fp4 with E4M3 scales on both sides (T14 at block 32).
-func.func @gemm_e4m3_scale_both_sides_f4_f4_block_32(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+// Case NB3. Case N3 at block 32.
+func.func @gemm_e4m3_scale_both_sides_of_f8_f4_block_32(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf4E2M1FN>,
                                   %scaleA: tensor<64x4xf8E4M3FN>,
                                   %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf8E4M3FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// Only gfx1250 takes f8E4M3FN scales. These cases use fp4 x fp4 with E4M3 on
+// both sides at block 32, a pair that is legal on gfx1250, so the arch alone
+// causes the error. The arch check runs before the block-size and type-pair
+// rules, so the message names the arch rather than a type rule.
+
+// gfx950 has scaled MFMA, but it reads every scale as E8M0.
+func.func @gemm_e4m3_scale_gfx950(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx950"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx950}}
   rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
     : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// gfx1201 has WMMA but no scaled WMMA.
+func.func @gemm_e4m3_scale_gfx1201(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx1201"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx1201}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// gfx942 has no scaled matrix instruction.
+func.func @gemm_e4m3_scale_gfx942(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E4M3FN>,
+                                  %scaleB: tensor<32x4xf8E4M3FN>) attributes {rock.arch = "gfx942"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx942}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x4xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// The arch check comes before the block-size rule: on gfx950, block 8 still
+// reports the arch.
+func.func @blockwise_gemm_e4m3_scale_gfx950_block_8(
+    %a: tensor<64x64xf4E2M1FN>, %b: tensor<64x64xf4E2M1FN>,
+    %scaleA: tensor<64x8xf8E4M3FN>, %scaleB: tensor<64x8xf8E4M3FN>,
+    %c: tensor<64x64xf32>) -> tensor<64x64xf32>
+    attributes {rock.kernel, rock.arch = "gfx950"} {
+  // expected-error @+1 {{f8E4M3FN scales require gfx1250 scaled WMMA; not supported on gfx950}}
+  %0 = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
+    {quantBlockSize = 8 : i64}
+    : tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
+      tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
+      tensor<64x64xf32> -> tensor<64x64xf32>
+  return %0 : tensor<64x64xf32>
+}
+
+// E4M3 scales need block 16 or 32: no other block size has a scaled WMMA
+// instruction. fp4 x fp4 with E4M3 on both sides is a legal pair, so the
+// block size alone causes the error.
+func.func @gemm_e4m3_scale_block_64(%a: tensor<64x128xf4E2M1FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x2xf8E4M3FN>,
+                                  %scaleB: tensor<32x2xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16 or 32}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 64 : i64}
+    : tensor<64x128xf4E2M1FN> scaled by tensor<64x2xf8E4M3FN> * tensor<128x32xf4E2M1FN> scaled by tensor<32x2xf8E4M3FN> -> tensor<64x32xf32>
+  func.return
+}
+
+// FP6 operands are not gemm inputs. gfx1250 scaled WMMA has FP6 formats, but
+// Triton does not lower them, so rock.gemm's operand types leave f6 out.
+// Both cases use a scale pair that would be legal for f8 or f4.
+
+// f6E2M3FN on A.
+func.func @gemm_scaled_f6e2m3_operand_a(%a: tensor<64x128xf6E2M3FN>, %b: tensor<128x32xf4E2M1FN>,
+                                  %scaleA: tensor<64x4xf8E8M0FNU>,
+                                  %scaleB: tensor<32x4xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{operand #0 must be tensor of}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 32 : i64}
+    : tensor<64x128xf6E2M3FN> scaled by tensor<64x4xf8E8M0FNU> * tensor<128x32xf4E2M1FN> scaled by tensor<32x4xf8E8M0FNU> -> tensor<64x32xf32>
+  func.return
+}
+
+// f6E3M2FN on B.
+func.func @gemm_scaled_f6e3m2_operand_b(%a: tensor<64x128xf8E4M3FN>, %b: tensor<128x32xf6E3M2FN>,
+                                  %scaleA: tensor<64x8xf8E8M0FNU>,
+                                  %scaleB: tensor<32x8xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{operand #1 must be tensor of}}
+  rock.gemm %a scaled by %scaleA * %b scaled by %scaleB {quantBlockSize = 16 : i64}
+    : tensor<64x128xf8E4M3FN> scaled by tensor<64x8xf8E8M0FNU> * tensor<128x32xf6E3M2FN> scaled by tensor<32x8xf8E8M0FNU> -> tensor<64x32xf32>
   func.return
 }
 
@@ -935,10 +998,11 @@ func.func @gridwise_gemm_scaleB_dims_mismatch(%A: tensor<1x8x32xf4E2M1FN>, %B: t
   func.return
 }
 
-// The block-size rule fires before the type-pair check.
+// fp4 x fp4 with a mixed E8M0/E4M3 scale pair at block 32: the type-pair rule
+// rejects it on rock.gridwise_gemm too.
 func.func @gridwise_gemm_e4m3_scaleA_block_32(%A: tensor<1x8x32xf4E2M1FN>, %B: tensor<1x32x16xf4E2M1FN>, %C: tensor<1x8x16xf32>,
-    %scaleA: tensor<1x8x1xf8E4M3FN>, %scaleB: tensor<1x16x1xf8E8M0FNU>) attributes {rock.arch = "##TOKEN_ARCH##"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+    %scaleA: tensor<1x8x1xf8E4M3FN>, %scaleB: tensor<1x16x1xf8E8M0FNU>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   %result = rock.gridwise_gemm(%A, %B, %scaleA, %scaleB) {
     quantBlockSize = 32 : i64,
     params = #common_params
@@ -947,10 +1011,11 @@ func.func @gridwise_gemm_e4m3_scaleA_block_32(%A: tensor<1x8x32xf4E2M1FN>, %B: t
   func.return
 }
 
-// The block-size rule fires before the type-pair check.
+// fp4 x fp4 with a mixed E8M0/E4M3 scale pair at block 32: the type-pair rule
+// rejects it on rock.gridwise_gemm too.
 func.func @gridwise_gemm_e4m3_scaleB_block_32(%A: tensor<1x8x32xf4E2M1FN>, %B: tensor<1x32x16xf4E2M1FN>, %C: tensor<1x8x16xf32>,
-    %scaleA: tensor<1x8x1xf8E8M0FNU>, %scaleB: tensor<1x16x1xf8E4M3FN>) attributes {rock.arch = "##TOKEN_ARCH##"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+    %scaleA: tensor<1x8x1xf8E8M0FNU>, %scaleB: tensor<1x16x1xf8E4M3FN>) attributes {rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   %result = rock.gridwise_gemm(%A, %B, %scaleA, %scaleB) {
     quantBlockSize = 32 : i64,
     params = #common_params
@@ -1031,18 +1096,36 @@ func.func @blockwise_gemm_scaleB_only(
   return %0 : tensor<64x64xf32>
 }
 
-// E4M3 scales require quantBlockSize 16. Shapes match a block of 32
-// (K = 64, scale K = 2) so verification reaches the block-size rule.
+// f8 x f8 cannot use f8E4M3FN scales at block 32 either. Shapes match a block
+// of 32 (K = 64, scale K = 2), so verification reaches the type-pair rule on
+// rock.blockwise_gemm.
 func.func @blockwise_gemm_e4m3_scale_block_32(
     %a: tensor<64x64xf8E4M3FN>, %b: tensor<64x64xf8E4M3FN>,
     %scaleA: tensor<64x2xf8E4M3FN>, %scaleB: tensor<64x2xf8E4M3FN>,
     %c: tensor<64x64xf32>) -> tensor<64x64xf32>
     attributes {rock.kernel, rock.arch = "gfx1250"} {
-  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16}}
+  // expected-error @+1 {{f8E4M3FN scales require fp4xfp4 with f8E4M3FN on both sides}}
   %0 = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
     {quantBlockSize = 32 : i64}
     : tensor<64x64xf8E4M3FN> scaled by tensor<64x2xf8E4M3FN>,
       tensor<64x64xf8E4M3FN> scaled by tensor<64x2xf8E4M3FN>,
+      tensor<64x64xf32> -> tensor<64x64xf32>
+  return %0 : tensor<64x64xf32>
+}
+
+// E4M3 scales need block 16 or 32 on rock.blockwise_gemm too. fp4 x fp4 with
+// E4M3 on both sides is legal, so block 8 alone causes the error (K = 64,
+// scale K = 8).
+func.func @blockwise_gemm_e4m3_scale_block_8(
+    %a: tensor<64x64xf4E2M1FN>, %b: tensor<64x64xf4E2M1FN>,
+    %scaleA: tensor<64x8xf8E4M3FN>, %scaleB: tensor<64x8xf8E4M3FN>,
+    %c: tensor<64x64xf32>) -> tensor<64x64xf32>
+    attributes {rock.kernel, rock.arch = "gfx1250"} {
+  // expected-error @+1 {{f8E4M3FN scales require quantBlockSize 16 or 32}}
+  %0 = rock.blockwise_gemm(%a scaled by %scaleA, %b scaled by %scaleB, %c)
+    {quantBlockSize = 8 : i64}
+    : tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
+      tensor<64x64xf4E2M1FN> scaled by tensor<64x8xf8E4M3FN>,
       tensor<64x64xf32> -> tensor<64x64xf32>
   return %0 : tensor<64x64xf32>
 }

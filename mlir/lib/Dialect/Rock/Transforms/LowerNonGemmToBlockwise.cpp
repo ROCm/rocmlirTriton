@@ -14,7 +14,8 @@
 // Both kinds of kernel are tiled over the same canonical `M x N` view:
 //
 //   with a reduce:  M rows of the reduced tensor by the reduced extent N
-//   without one:    1 x (total elements)
+//   without one:    1 x (total elements), or rows of the length that makes
+//                   a transposed input contiguous down a column
 //
 // and the same schedule, `rock.nongemm_params`, which is the whole of it:
 // `tritongpu-coalesce` derives the blocked layout of the load from the tile,
@@ -42,6 +43,7 @@
 
 #include "NonGemmUtils.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -76,8 +78,10 @@ private:
   /// reduced axis in a loop.
   LogicalResult lowerReduce(func::FuncOp func, ReduceOp reduceOp,
                             StoreOp storeOp);
-  /// Tile a kernel that is a pure map, gridding over the flattened elements.
-  LogicalResult lowerMap(func::FuncOp func, StoreOp storeOp);
+  /// Tile a kernel that is a pure map, gridding over the flattened elements
+  /// or, when an input is read through a transpose, over rows of them.
+  /// One grid, sized by the largest output, serves every store.
+  LogicalResult lowerMap(func::FuncOp func, ArrayRef<StoreOp> stores);
 
   /// Lanes per wave, from the `arch` option or from the kernel's `rock.arch`.
   int64_t waveSize = 0;
@@ -112,10 +116,12 @@ static void setInsertionPointForViewOf(OpBuilder &b, Value v,
     b.setInsertionPointAfter(anchor);
 }
 
-/// View `v`, of rank >= 1, as a 2-D `rows x cols` tensor by merging every
-/// leading dimension into one. A rank-1 input gains a unit row dimension
-/// instead, since there is nothing to merge.
-static Value viewAs2D(OpBuilder &b, Location loc, Value v, Operation *anchor) {
+/// View `v`, of rank >= 1, as a 2-D `rows x cols` tensor by merging its last
+/// `numColDims` dimensions into the columns and every leading one into the
+/// rows. A rank-1 input gains a unit row dimension instead, since there is
+/// nothing to merge.
+static Value viewAs2D(OpBuilder &b, Location loc, Value v, Operation *anchor,
+                      int64_t numColDims = 1) {
   auto vType = cast<RankedTensorType>(v.getType());
   int64_t rank = vType.getRank();
 
@@ -123,18 +129,31 @@ static Value viewAs2D(OpBuilder &b, Location loc, Value v, Operation *anchor) {
   setInsertionPointForViewOf(b, v, anchor);
 
   DimNames dims(rank);
+  ArrayRef<StringRef> rowDims = ArrayRef(dims.names).drop_back(numColDims);
+  ArrayRef<StringRef> colDims = ArrayRef(dims.names).take_back(numColDims);
   BottomUpTMBuilder builder(b, dims.names, vType.getShape(), loc);
-  if (rank == 1) {
+  if (rowDims.empty())
     builder.addDim("row", 0, 1);
-    builder.passThrough({"col"}, {1}, {dims.names[0]});
-  } else if (rank == 2) {
-    // Already 2-D. A `Merge` of the single leading dimension would be a
-    // degenerate one, which the pointer-arith expansion does not accept.
-    builder.passThrough({"row", "col"}, {0, 1}, {dims.names[0], dims.names[1]});
-  } else {
-    builder.merge("row", 0, ArrayRef<StringRef>(dims.names).drop_back());
-    builder.passThrough({"col"}, {1}, {dims.names[rank - 1]});
+  else if (rowDims.size() > 1)
+    builder.merge("row", 0, rowDims);
+  if (colDims.size() > 1)
+    builder.merge("col", 1, colDims);
+  // A side that is a single dimension passes through. A `Merge` of it would
+  // be a degenerate one, which the pointer-arith expansion does not accept.
+  SmallVector<StringRef, 2> outNames, inNames;
+  SmallVector<uint32_t, 2> outDims;
+  if (rowDims.size() == 1) {
+    outNames.push_back("row");
+    outDims.push_back(0);
+    inNames.push_back(rowDims.front());
   }
+  if (colDims.size() == 1) {
+    outNames.push_back("col");
+    outDims.push_back(1);
+    inNames.push_back(colDims.front());
+  }
+  if (!outNames.empty())
+    builder.passThrough(outNames, outDims, inNames);
   return TransformOp::create(b, loc, v, builder.get());
 }
 
@@ -217,6 +236,61 @@ static ArrayAttr buildFlatTileView(OpBuilder &b, Location loc, int64_t gridSize,
   TopDownTMBuilder builder(b, {"bid", "tile_elem"}, {gridSize, tileSize}, loc);
   builder.unmerge("elem", 0, {"bid", "tile_elem"}, {gridSize, tileSize});
   return b.getArrayAttr({builder.get()});
+}
+
+/// View `flat`, a flat input or destination of a map, as rows of `numCols`
+/// elements.
+static Value viewAsRows(OpBuilder &b, Location loc, Value flat, int64_t numCols,
+                        Operation *anchor) {
+  // When `flat` is the `Merge` of a shaped value whose trailing dimensions
+  // make up a row, group the dimensions of that value instead. Splitting what
+  // was only just merged would leave a division in every index, which hides
+  // the contiguity of the pointer from `tritongpu-coalesce`.
+  auto flattenOp = flat.getDefiningOp<TransformOp>();
+  if (flattenOp && flattenOp.getTransform().getOps().size() == 1 &&
+      flattenOp.getTransform().getOps().front().getType() ==
+          TransformType::Merge) {
+    Value shaped = flattenOp.getInput();
+    ArrayRef<int64_t> shape =
+        cast<RankedTensorType>(shaped.getType()).getShape();
+    int64_t numColDims = 0, cols = 1;
+    while (cols < numCols && numColDims < static_cast<int64_t>(shape.size()))
+      cols *= shape[shape.size() - ++numColDims];
+    if (cols == numCols)
+      return viewAs2D(b, loc, shaped, anchor, numColDims);
+  }
+
+  // A smaller output, or an input of one, need not hold whole rows.
+  int64_t numElems = cast<RankedTensorType>(flat.getType()).getDimSize(0);
+  int64_t numRows = llvm::divideCeil(numElems, numCols);
+  flat = flattenAndPad(b, loc, flat, numRows * numCols, anchor);
+
+  OpBuilder::InsertionGuard guard(b);
+  setInsertionPointForViewOf(b, flat, anchor);
+
+  BottomUpTMBuilder builder(b, {"flat"}, {numRows * numCols}, loc);
+  builder.unmerge({"row", "col"}, {0, 1}, "flat", {numRows, numCols});
+  return TransformOp::create(b, loc, flat, builder.get());
+}
+
+/// The view from a workgroup's tile coordinates to the padded rows of a map
+/// kernel tiled in 2-D. The grid covers both axes, so the workgroup id splits
+/// into a block of rows and a block of columns.
+static ArrayAttr buildGridTileView(OpBuilder &b, Location loc,
+                                   int64_t rowBlocks, int64_t colBlocks,
+                                   int64_t rowsPerBlock, int64_t colsPerBlock) {
+  TopDownTMBuilder split(b, {"bid", "row_iter", "col_iter"},
+                         {rowBlocks * colBlocks, rowsPerBlock, colsPerBlock},
+                         loc);
+  split.merge({"row_block", "col_block"}, {0, 1}, "bid",
+              {rowBlocks, colBlocks});
+  split.passThrough({"row_iter", "col_iter"}, {2, 3}, {"row_iter", "col_iter"});
+  TransformMapAttr splitAttr = split.get();
+
+  TopDownTMBuilder join = TopDownTMBuilder::below(split, splitAttr);
+  join.unmerge("row", 0, {"row_block", "row_iter"}, {rowBlocks, rowsPerBlock});
+  join.unmerge("col", 1, {"col_block", "col_iter"}, {colBlocks, colsPerBlock});
+  return b.getArrayAttr({splitAttr, join.get()});
 }
 
 /// The view from a workgroup's tile coordinates to the padded 2-D input.
@@ -487,6 +561,113 @@ traceReduceToStore(Value reduced, Operation *errorOp,
   return found;
 }
 
+/// How many elements `flat`, a map's input before padding, reads in one
+/// contiguous run, or nothing when it is not a view of a kernel argument that
+/// reads each element once.
+static std::optional<int64_t> contiguousRun(Value flat) {
+  SmallVector<TransformMapAttr> transforms;
+  auto [underlying, _] = untransform(flat, transforms);
+  if (!isa<BlockArgument>(underlying))
+    return std::nullopt;
+  FailureOr<bool> nonInjective = isInputNonInjective(flat);
+  if (failed(nonInjective) || *nonInjective)
+    return std::nullopt;
+  // The length of the contiguous run from the start of the view;
+  // `ignoreDataType` lifts the cap of one 128-bit load on it.
+  return getMaxVectorization(flat, /*dim=*/0, std::nullopt,
+                             /*ignoreDataType=*/true)
+      .max;
+}
+
+/// The cache modifier for the load of `flat`, a map's input before padding.
+/// Streaming (`cs`) keeps the loaded lines out of the caches, which is only
+/// right when no other workgroup wants them: the input must read each element
+/// once and be contiguous over the whole tile. A transposed or broadcast
+/// input shares its cache lines between workgroups, and streaming it
+/// refetches them every time.
+static rock::CacheModifier mapLoadCacheModifier(Value flat, int64_t tileSize) {
+  int64_t numElems = cast<RankedTensorType>(flat.getType()).getDimSize(0);
+  std::optional<int64_t> run = contiguousRun(flat);
+  return run && *run >= std::min(tileSize, numElems)
+             ? rock::CacheModifier::CS
+             : rock::CacheModifier::NONE;
+}
+
+/// The row length to view a map's flat result with, or 0 to keep it flat.
+///
+/// A flat tile walks the result in row-major order. An input read through a
+/// transpose is strided along that walk, so a tile touches one cache line per
+/// element and every load is a scalar. Viewed as rows of the right length the
+/// same input is contiguous down a column instead: a 2-D tile then reads it
+/// in runs, and `tritongpu-coalesce` lays its load out along the rows.
+///
+/// For an input whose contiguous run is shorter than the flat tile, the row
+/// length is the step of the flat index that moves its buffer offset on by
+/// one run. Inputs that disagree are settled by the bytes they read.
+static int64_t chooseMapRowLength(ArrayRef<Value> flatLeaves,
+                                  int64_t numElements, int64_t flatTileSize) {
+  // A row length has to divide the result.
+  SmallVector<int64_t> divisors;
+  for (int64_t d = 2; d * d <= numElements; ++d) {
+    if (numElements % d != 0)
+      continue;
+    divisors.push_back(d);
+    if (d * d != numElements)
+      divisors.push_back(numElements / d);
+  }
+  llvm::sort(divisors);
+
+  MLIRContext *ctx = flatLeaves.front().getContext();
+  llvm::SmallMapVector<int64_t, int64_t, 2> bytesByRowLength;
+  for (Value flat : flatLeaves) {
+    // An input of a smaller output is read by the first blocks only.
+    if (cast<RankedTensorType>(flat.getType()).getDimSize(0) != numElements)
+      continue;
+    std::optional<int64_t> run = contiguousRun(flat);
+    if (!run || *run >= std::min(flatTileSize, numElements))
+      continue;
+
+    SmallVector<TransformMapAttr> transforms;
+    auto [underlying, _] = untransform(flat, transforms);
+    AffineMap composed = composeTransforms(transforms);
+    if (composed.getNumResults() != 1)
+      continue;
+    auto offsetAt = [&](int64_t index) -> std::optional<int64_t> {
+      SmallVector<Attribute> results;
+      if (failed(composed.constantFold(
+              {IntegerAttr::get(IndexType::get(ctx), index)}, results)))
+        return std::nullopt;
+      auto intAttr = dyn_cast<IntegerAttr>(results[0]);
+      return intAttr ? std::optional<int64_t>(intAttr.getInt()) : std::nullopt;
+    };
+
+    std::optional<int64_t> first = offsetAt(0);
+    if (!first)
+      continue;
+    for (int64_t rowLength : divisors) {
+      if (rowLength <= *run || rowLength % *run != 0)
+        continue;
+      std::optional<int64_t> next = offsetAt(rowLength);
+      if (!next || *next - *first != *run)
+        continue;
+      auto argType = cast<RankedTensorType>(underlying.getType());
+      bytesByRowLength[rowLength] +=
+          argType.getNumElements() *
+          llvm::divideCeil(argType.getElementTypeBitWidth(), 8);
+      break;
+    }
+  }
+
+  int64_t best = 0, bestBytes = 0;
+  for (auto [rowLength, bytes] : bytesByRowLength) {
+    if (bytes > bestBytes) {
+      best = rowLength;
+      bestBytes = bytes;
+    }
+  }
+  return best;
+}
+
 /// The element type the tile is sized against: the widest of everything the
 /// kernel touches. A thread wants `128 / elementBits` elements for a
 /// full-width load, and sizing to the widest type keeps the register
@@ -542,7 +723,7 @@ FailureOr<NonGemmParamsAttr> RockLowerNonGemmToBlockwisePass::resolveParams(
            << kNonGemmNumStages << " stages whatever this says";
   // Rows exist to make a cross-lane combine cheap. A map has none, so rows
   // would only cap the vector width each thread loads with.
-  if (!hasReduce && params.getRowsPerBlock() != 1)
+  if (!hasReduce && numRows == 1 && params.getRowsPerBlock() != 1)
     return errorOp->emitError("rock.nongemm_params has rowsPerBlock ")
            << params.getRowsPerBlock()
            << ", but a nongemm kernel with no reduce is tiled over its "
@@ -552,7 +733,7 @@ FailureOr<NonGemmParamsAttr> RockLowerNonGemmToBlockwisePass::resolveParams(
       static_cast<int64_t>(llvm::bit_ceil(static_cast<uint64_t>(numRows))))
     return errorOp->emitError("rock.nongemm_params has rowsPerBlock ")
            << params.getRowsPerBlock() << ", more rows than the " << numRows
-           << " the reduction has";
+           << " the kernel has";
   if (params.getColsPerBlock() > maxCols)
     return errorOp->emitError("rock.nongemm_params has colsPerBlock ")
            << params.getColsPerBlock() << ", wider than the " << maxCols
@@ -737,86 +918,146 @@ LogicalResult RockLowerNonGemmToBlockwisePass::lowerReduce(
   return success();
 }
 
-LogicalResult RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
-                                                        StoreOp storeOp) {
-  Value root = storeOp.getSource();
-  auto rootType = dyn_cast<RankedTensorType>(root.getType());
-  if (!rootType || !rootType.hasStaticShape())
-    return storeOp.emitError(
-        "the stored value of a nongemm kernel must be a statically shaped "
-        "tensor");
-  // `rock-regularize-nongemm` pushes every view down to the leaves, so what
-  // is left above the store is the elementwise graph itself. A view here
-  // means the kernel is a plain copy, which has no tile to choose and no
-  // fusion op to hang a marker on.
-  Operation *rootOp = root.getDefiningOp();
-  if (!rootOp || !isFusionOp(rootOp))
-    return storeOp.emitError(
-        "a nongemm kernel with no reduce must compute its stored value with "
-        "at least one elementwise op");
-
+LogicalResult
+RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
+                                          ArrayRef<StoreOp> stores) {
+  StoreOp storeOp = stores.front();
   llvm::SetVector<Value> leaves;
-  llvm::SetVector<Operation *> chainOps;
-  if (failed(collectInputs(root, storeOp, leaves, chainOps)))
-    return failure();
-  for (Value leaf : leaves) {
-    auto leafType = cast<RankedTensorType>(leaf.getType());
-    if (leafType.getShape() != rootType.getShape())
-      return storeOp.emitError("every input of a nongemm kernel must have the "
+  SmallVector<Value> roots;
+  int64_t numElements = 0;
+  for (StoreOp store : stores) {
+    Value root = store.getSource();
+    auto rootType = dyn_cast<RankedTensorType>(root.getType());
+    if (!rootType || !rootType.hasStaticShape())
+      return store.emitError(
+          "the stored value of a nongemm kernel must be a statically shaped "
+          "tensor");
+    // `rock-regularize-nongemm` pushes every view down to the leaves, so what
+    // is left above the store is the elementwise graph itself. A view here
+    // means the kernel is a plain copy, which has no tile to choose and no
+    // fusion op to hang a marker on.
+    Operation *rootOp = root.getDefiningOp();
+    if (!rootOp || !isFusionOp(rootOp))
+      return store.emitError(
+          "a nongemm kernel with no reduce must compute its stored value with "
+          "at least one elementwise op");
+    // The tile and the grid are chosen once, over the flattened elements of
+    // the largest output. A smaller one is padded out to that space and so
+    // masked down to its own elements, which the first blocks write.
+    numElements = std::max(numElements, rootType.getNumElements());
+    roots.push_back(root);
+
+    llvm::SetVector<Value> rootLeaves;
+    llvm::SetVector<Operation *> chainOps;
+    if (failed(collectInputs(root, store, rootLeaves, chainOps)))
+      return failure();
+    for (Value leaf : rootLeaves) {
+      auto leafType = cast<RankedTensorType>(leaf.getType());
+      if (leafType.getShape() != rootType.getShape())
+        return store.emitError("every input of a nongemm kernel must have the "
                                "shape of its result, got ")
-             << leafType << " for " << rootType;
+               << leafType << " for " << rootType;
+    }
+    leaves.insert(rootLeaves.begin(), rootLeaves.end());
   }
-
-  // A map has no reduced axis, so its canonical view is one row holding every
-  // element: the whole tile budget goes to the columns, and `rowsPerBlock`
-  // falls out of the schedule as 1.
-  int64_t numElements = rootType.getNumElements();
-  SmallVector<Value> sizedBy(leaves.begin(), leaves.end());
-  sizedBy.push_back(root);
-  FailureOr<NonGemmParamsAttr> maybeParams =
-      resolveParams(func, storeOp, /*hasReduce=*/false,
-                    widestElementType(sizedBy), /*numRows=*/1, numElements);
-  if (failed(maybeParams))
-    return failure();
-  int64_t tileSize = maybeParams->getColsPerBlock();
-
-  // Chunks of a map are independent, so they go to the grid rather than to a
-  // loop: there is no accumulator to carry between them.
-  int64_t gridSize = llvm::divideCeil(numElements, tileSize);
-  int64_t paddedSize = gridSize * tileSize;
 
   OpBuilder b(func.getContext());
   Location loc = storeOp.getLoc();
-  func->setAttr(rock::GridSizeAttr::getMnemonic(),
-                b.getI32IntegerAttr(gridSize));
-
   b.setInsertionPointToStart(&func.getBody().front());
   Value bid = triton::GetProgramIdOp::create(b, loc, triton::ProgramIDDim::X);
   Operation *bidOp = bid.getDefiningOp();
 
-  ArrayAttr tileView = buildFlatTileView(b, loc, gridSize, tileSize);
+  auto flatten = [&](Value v) {
+    int64_t size = cast<RankedTensorType>(v.getType()).getNumElements();
+    return flattenAndPad(b, loc, v, size, bidOp);
+  };
+  SmallVector<Value> flatLeaves;
+  for (Value leaf : leaves)
+    flatLeaves.push_back(flatten(leaf));
 
-  for (Value leaf : leaves) {
-    Value padded = flattenAndPad(b, loc, leaf, paddedSize, bidOp);
+  // A map has no reduced axis, so its canonical view is one row holding every
+  // element: the whole tile budget goes to the columns, and `rowsPerBlock`
+  // falls out of the schedule as 1. The exception is a map that reads an
+  // input through a transpose, which is viewed as rows short enough for a
+  // 2-D tile to follow that input down the columns.
+  SmallVector<Value> sizedBy(leaves.begin(), leaves.end());
+  sizedBy.append(roots);
+  Type elemType = widestElementType(sizedBy);
+  int64_t flatTileSize =
+      chooseNonGemmParams(func.getContext(), elemType, /*hasReduce=*/false,
+                          /*numRows=*/1, numElements, waveSize, maxTileCols)
+          .getColsPerBlock();
+  // A schedule pinned to one row asks for the flat tile, and gets it.
+  auto pinned = func->getAttrOfType<NonGemmParamsAttr>(
+      rock::NonGemmParamsAttr::getFuncAttrName());
+  int64_t rowLength =
+      pinned && pinned.getRowsPerBlock() == 1
+          ? 0
+          : chooseMapRowLength(flatLeaves, numElements, flatTileSize);
+  int64_t numCols = rowLength ? rowLength : numElements;
+  int64_t numRows = numElements / numCols;
+  FailureOr<NonGemmParamsAttr> maybeParams = resolveParams(
+      func, storeOp, /*hasReduce=*/false, elemType, numRows, numCols);
+  if (failed(maybeParams))
+    return failure();
+  int64_t rowsPerBlock = maybeParams->getRowsPerBlock();
+  int64_t colsPerBlock = maybeParams->getColsPerBlock();
+
+  // Chunks of a map are independent, so they go to the grid rather than to a
+  // loop: there is no accumulator to carry between them.
+  int64_t rowBlocks = llvm::divideCeil(numRows, rowsPerBlock);
+  int64_t colBlocks = llvm::divideCeil(numCols, colsPerBlock);
+  int64_t gridSize = rowBlocks * colBlocks;
+  func->setAttr(rock::GridSizeAttr::getMnemonic(),
+                b.getI32IntegerAttr(gridSize));
+
+  bool tiledByRows = numRows > 1;
+  SmallVector<int64_t> tileShape{colsPerBlock};
+  SmallVector<int64_t> paddedShape{gridSize * colsPerBlock};
+  ArrayAttr tileView;
+  if (tiledByRows) {
+    tileShape = {rowsPerBlock, colsPerBlock};
+    paddedShape = {rowBlocks * rowsPerBlock, colBlocks * colsPerBlock};
+    tileView = buildGridTileView(b, loc, rowBlocks, colBlocks, rowsPerBlock,
+                                 colsPerBlock);
+  } else {
+    tileView = buildFlatTileView(b, loc, gridSize, colsPerBlock);
+  }
+  // Take a flat value into the padded space the tile view indexes.
+  auto pad = [&](Value flat) {
+    if (!tiledByRows)
+      return flattenAndPad(b, loc, flat, paddedShape[0], bidOp);
+    return padTo(b, loc, viewAsRows(b, loc, flat, numCols, bidOp),
+                 paddedShape[0], paddedShape[1], bidOp);
+  };
+
+  for (auto [leaf, flat] : llvm::zip(leaves, flatLeaves)) {
+    Value padded = pad(flat);
     auto tileType = RankedTensorType::get(
-        {tileSize}, cast<RankedTensorType>(leaf.getType()).getElementType());
+        tileShape, cast<RankedTensorType>(leaf.getType()).getElementType());
+    // The rows of a 2-D tile are short runs whose cache lines the
+    // neighbouring tiles read too, so none of its loads is streamed.
+    rock::CacheModifier cacheModifier =
+        tiledByRows ? rock::CacheModifier::NONE
+                    : mapLoadCacheModifier(flat, colsPerBlock);
 
     OpBuilder::InsertionGuard guard(b);
     setInsertionPointForViewOf(b, padded, bidOp);
-    auto loadMarker =
-        LoadMarkerOp::create(b, loc, tileType, padded, tileView,
-                             ValueRange{bid}, rock::CacheModifier::CS);
+    auto loadMarker = LoadMarkerOp::create(b, loc, tileType, padded, tileView,
+                                           ValueRange{bid}, cacheModifier);
     propagateOutputType(leaf, loadMarker.getResult());
   }
 
-  b.setInsertionPoint(storeOp);
-  auto paddedResultType =
-      RankedTensorType::get({paddedSize}, rootType.getElementType());
-  auto storeMarker = StoreMarkerOp::create(
-      b, loc, paddedResultType, storeOp.getSource(), tileView, ValueRange{bid});
-  storeOp.getSourceMutable().assign(storeMarker.getResult());
-  storeOp.getDestMutable().assign(
-      flattenAndPad(b, loc, storeOp.getDest(), paddedSize, bidOp));
+  for (StoreOp store : stores) {
+    Value root = store.getSource();
+    b.setInsertionPoint(store);
+    auto paddedResultType = RankedTensorType::get(
+        paddedShape, cast<RankedTensorType>(root.getType()).getElementType());
+    auto storeMarker = StoreMarkerOp::create(
+        b, store.getLoc(), paddedResultType, root, tileView, ValueRange{bid});
+    store.getSourceMutable().assign(storeMarker.getResult());
+    store.getDestMutable().assign(pad(flatten(store.getDest())));
+  }
   return success();
 }
 
@@ -833,12 +1074,19 @@ void RockLowerNonGemmToBlockwisePass::runOnOperation() {
     return signalPassFailure();
   }
 
-  // One output per kernel: a second one would want a grid of its own, since
-  // nothing says two results have the same shape.
   SmallVector<StoreOp> stores;
   func.walk([&](StoreOp op) { stores.push_back(op); });
-  if (stores.size() != 1) {
-    func.emitError("a nongemm kernel must hold exactly one rock.store, found ")
+  if (stores.empty()) {
+    func.emitError("a nongemm kernel must hold at least one rock.store");
+    return signalPassFailure();
+  }
+  // A reduction has one output. A second store could only hold the reduced
+  // result again, a value from before the reduction, which is a different
+  // size and so wants a grid of its own, or one computed from the result,
+  // which is post-reduce fusion.
+  if (!reduceOps.empty() && stores.size() != 1) {
+    func.emitError("a nongemm kernel with a rock.reduce must hold exactly one "
+                   "rock.store, found ")
         << stores.size();
     return signalPassFailure();
   }
@@ -860,7 +1108,7 @@ void RockLowerNonGemmToBlockwisePass::runOnOperation() {
   waveSize = rock::getWaveSize(archName);
 
   LogicalResult result =
-      reduceOps.empty() ? lowerMap(func, stores.front())
+      reduceOps.empty() ? lowerMap(func, stores)
                         : lowerReduce(func, reduceOps.front(), stores.front());
   if (failed(result))
     return signalPassFailure();

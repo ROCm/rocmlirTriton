@@ -720,7 +720,7 @@ public:
     if (op.getDomainName() != ROCK_CUSTOMOP_DOMAIN_NAME)
       return op->emitError("domain isn't rock");
     if (op.getOperatorName() != ROCK_CUSTOMOP_CONV_BWD_DATA)
-      return op->emitError("has an invalid operator_name");
+      return rw.notifyMatchFailure(op, "not a backward convolution");
     if (op.getNumOperands() < 5)
       return op->emitError("must have 5 or more operands");
     if (op.getNumResults() != 1)
@@ -1059,6 +1059,61 @@ public:
 
     rw.replaceOp(op, rockGemm.getResult());
 
+    return success();
+  }
+};
+
+// The rocmlir scaled_matmul custom op: a block-scaled matmul with mixed fp8 /
+// fp4 data, f8E4M3FN scales or blocks of 16, which tosa.matmul_t_block_scaled
+// can't express. Operands are A [b, m, k], A scale [b, m, k / block], B
+// [b, n, k] and B scale [b, n, k / block], as for tosa.matmul_t_block_scaled.
+class ScaledMatmulConverter final : public OpConversionPattern<tosa::CustomOp> {
+public:
+  using OpConversionPattern<tosa::CustomOp>::OpConversionPattern;
+
+  LogicalResult matchAndRewrite(tosa::CustomOp op,
+                                tosa::CustomOp::Adaptor adaptor,
+                                ConversionPatternRewriter &rw) const final {
+    if (op.getDomainName() != ROCK_CUSTOMOP_DOMAIN_NAME ||
+        op.getOperatorName() != ROCK_CUSTOMOP_SCALED_MATMUL)
+      return rw.notifyMatchFailure(op, "not a scaled matmul");
+    auto operands = adaptor.getOperands();
+    if (operands.size() != 4 || op.getNumResults() != 1)
+      return op->emitError("scaled_matmul takes 4 operands and gives 1 result");
+    auto resultType = dyn_cast<RankedTensorType>(op.getType(0));
+    if (!resultType)
+      return op->emitError("scaled_matmul result must be a ranked tensor");
+    auto blockSizeAttr = op->getAttrOfType<IntegerAttr>("block_size");
+    if (!blockSizeAttr)
+      return op->emitError("scaled_matmul needs a block_size attribute");
+    int64_t blockSize = blockSizeAttr.getInt();
+
+    Value aData = operands[0], aScale = operands[1];
+    Value bData = operands[2], bScale = operands[3];
+    if (!llvm::all_of(operands, [](Value v) {
+          auto type = dyn_cast<RankedTensorType>(v.getType());
+          return type && type.getRank() == 3 && type.hasStaticShape();
+        }))
+      return op->emitError("scaled_matmul operands must be static 3-D tensors");
+    int64_t kDim = cast<RankedTensorType>(bData.getType()).getShape()[2];
+    int64_t kScale = cast<RankedTensorType>(bScale.getType()).getShape()[2];
+    if (blockSize <= 0 || kDim % blockSize != 0 || kScale != kDim / blockSize ||
+        cast<RankedTensorType>(aScale.getType()).getShape()[2] != kScale)
+      return op->emitError("scaled_matmul scales don't match K / block_size");
+
+    if (failed(setSplitKAttrs(op, rw)))
+      return failure();
+
+    // B and its scale are [b, n, k], so B is transposed for rock.gemm
+    auto rockGemm = rock::GemmOp::create(
+        rw, op.getLoc(), resultType, aData, bData, aScale, bScale,
+        /*aTransposed=*/nullptr,
+        /*bTransposed=*/rw.getUnitAttr(), /*cTransposed=*/nullptr,
+        /*aScaleTransposed=*/nullptr, /*bScaleTransposed=*/nullptr,
+        /*quantBlockSize=*/rw.getI64IntegerAttr(blockSize), /*params=*/nullptr);
+    if (auto attr = op->getAttrOfType<StringAttr>("perf_config"))
+      rockGemm->setAttr("perf_config", attr);
+    rw.replaceOp(op, rockGemm.getResult());
     return success();
   }
 };
@@ -3941,8 +3996,9 @@ void tosa::populateTosaToRockConversionPatterns(MLIRContext *context,
                                                 RewritePatternSet &patterns) {
   patterns.add<ForwardConvConverter<tosa::Conv2DOp>,
                ForwardConvConverter<tosa::Conv3DOp>, BackwardConvConverter,
-               MatMulConverter, MatmulTBlockScaledConverter, ReduceSumConverter,
-               ReduceMaxConverter>(context);
+               MatMulConverter, MatmulTBlockScaledConverter,
+               ScaledMatmulConverter, ReduceSumConverter, ReduceMaxConverter>(
+      context);
 }
 
 void tosa::populateTosaToRockAttentionConversionPatterns(

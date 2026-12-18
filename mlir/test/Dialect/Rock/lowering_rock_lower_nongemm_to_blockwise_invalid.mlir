@@ -133,16 +133,31 @@ func.func @pinned_params_wrong_stages(%arg0: tensor<8192xf32>, %out: tensor<8xf3
 
 // -----
 
-// Two outputs would want two grids: nothing says two results have the same
-// shape, and the tile is chosen for one of them.
-// expected-error @+1 {{a nongemm kernel must hold exactly one rock.store, found 2}}
-func.func @two_stores(%arg0: tensor<256xf32>, %d0: tensor<256xf32>, %d1: tensor<256xf32>)
-    -> (tensor<256xf32>, tensor<256xf32>) attributes {rock.kernel, rock.nongemm} {
+// A kernel that stores nothing has no output to tile.
+// expected-error @+1 {{a nongemm kernel must hold at least one rock.store}}
+func.func @no_store(%arg0: tensor<256xf32>) -> tensor<256xf32>
+    attributes {rock.kernel, rock.nongemm} {
   %0 = math.absf %arg0 : tensor<256xf32>
-  %1 = math.exp %arg0 : tensor<256xf32>
-  %2 = rock.store %0 to %d0 by set : tensor<256xf32> -> tensor<256xf32> to tensor<256xf32>
-  %3 = rock.store %1 to %d1 by set : tensor<256xf32> -> tensor<256xf32> to tensor<256xf32>
-  return %2, %3 : tensor<256xf32>, tensor<256xf32>
+  return %0 : tensor<256xf32>
+}
+
+// -----
+
+#two_view = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 1024 + d1)> by [<Unmerge{8, 1024} ["row", "col"] at [0, 1] -> ["flat"] at [0]>] bounds = [8, 1024] -> [8192]>
+#two_drop = #rock.transform_map<affine_map<(d0) -> (d0, 0)> by [<Merge{8, 1} ["row"] at [0] -> ["d0", "d1"] at [0, 1]>] bounds = [8] -> [8, 1]>
+
+// A reduction keeps its single output. A second store could only repeat the
+// result, hold a value from before the reduction, which is a different size,
+// or one computed from the result, which is post-reduce fusion.
+// expected-error @+1 {{a nongemm kernel with a rock.reduce must hold exactly one rock.store, found 2}}
+func.func @reduce_with_two_stores(%arg0: tensor<8192xf32>, %d0: tensor<8xf32>, %d1: tensor<8xf32>)
+    -> (tensor<8xf32>, tensor<8xf32>) attributes {rock.kernel, rock.nongemm} {
+  %a = rock.transform %arg0 by #two_view : tensor<8192xf32> to tensor<8x1024xf32>
+  %0 = rock.reduce sum %a {axis = 1 : index} : tensor<8x1024xf32> -> tensor<8x1xf32>
+  %1 = rock.transform %0 by #two_drop : tensor<8x1xf32> to tensor<8xf32>
+  %2 = rock.store %1 to %d0 by set : tensor<8xf32> -> tensor<8xf32> to tensor<8xf32>
+  %3 = rock.store %1 to %d1 by set : tensor<8xf32> -> tensor<8xf32> to tensor<8xf32>
+  return %2, %3 : tensor<8xf32>, tensor<8xf32>
 }
 
 // -----
