@@ -129,3 +129,44 @@ func.func @pinned_no_group_past_the_cache(%arg0: tensor<4194304xf32>, %arg1: ten
   %4 = rock.store %3 to %arg2 by set : tensor<4194304xf32> -> tensor<4194304xf32> to tensor<4194304xf32>
   return %4 : tensor<4194304xf32>
 }
+
+// -----
+// 4-D permute of a 1 x 2048 x 2048 x 2 f32 tensor (32 MiB per buffer). The
+// transposed input steps 16 KiB between output columns, and the output's row
+// stride is 16 KiB too, so both conflict and the 2 KiB half-window is the
+// target. Each transposed run is the trailing pair of f32s, 8 bytes, so a row
+// block of 32 rows reads 256 bytes and 2 KiB / 256 B = 8 row blocks per group.
+// CHECK-LABEL: func.func @auto_group_4d_permute
+// CHECK-SAME: rock.grid_size = 8192 : i32
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 8>
+// CHECK: rock.load_marker {{.*}} views [{{.*}}Merge{8, 128, 8} ["bid"] at [0] -> ["group", "col_block", "row_in_group"]
+func.func @auto_group_4d_permute(%arg0: tensor<8388608xf32>, %arg1: tensor<8388608xf32>, %arg2: tensor<8388608xf32>) -> tensor<8388608xf32> attributes {rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by <affine_map<(d0, d1, d2, d3) -> ((d1 * 2048 + d2) * 2 + d3)> by [<Unmerge{2048, 2048, 2} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 2048, 2048, 2] -> [8388608]> : tensor<8388608xf32> to tensor<1x2048x2048x2xf32>
+  %1 = rock.transform %arg1 by <affine_map<(d0, d1, d2, d3) -> ((d1 * 2048 + d2) * 2 + d3)> by [<Unmerge{2048, 2048, 2} ["exp1", "exp2", "exp3"] at [1, 2, 3] -> ["dim0"] at [0]>, <AddDim{1} ["unit0"] at [0] -> [] at []>] bounds = [1, 2048, 2048, 2] -> [8388608]> : tensor<8388608xf32> to tensor<1x2048x2048x2xf32>
+  %2 = rock.transform %0 by <affine_map<(d0, d1, d2, d3) -> (d0, d2, d1, d3)> by [<PassThrough ["dim0", "dim2", "dim1", "dim3"] at [0, 1, 2, 3] -> ["dim0", "dim2", "dim1", "dim3"] at [0, 2, 1, 3]>] bounds = [1, 2048, 2048, 2] -> [1, 2048, 2048, 2]> : tensor<1x2048x2048x2xf32> to tensor<1x2048x2048x2xf32>
+  %3 = rock.transform %2 by <affine_map<(d0) -> (0, d0 floordiv 4096, (d0 mod 4096) floordiv 2, d0 mod 2)> by [<Merge{1, 2048, 2048, 2} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8388608] -> [1, 2048, 2048, 2]> : tensor<1x2048x2048x2xf32> to tensor<8388608xf32>
+  %4 = rock.transform %1 by <affine_map<(d0) -> (0, d0 floordiv 4096, (d0 mod 4096) floordiv 2, d0 mod 2)> by [<Merge{1, 2048, 2048, 2} ["dim0"] at [0] -> ["col0", "col1", "col2", "col3"] at [0, 1, 2, 3]>] bounds = [8388608] -> [1, 2048, 2048, 2]> : tensor<1x2048x2048x2xf32> to tensor<8388608xf32>
+  %5 = arith.addf %3, %4 : tensor<8388608xf32>
+  %6 = rock.store %5 to %arg2 by set : tensor<8388608xf32> -> tensor<8388608xf32> to tensor<8388608xf32>
+  return %6 : tensor<8388608xf32>
+}
+
+// -----
+// 3-D batched transpose of 16 x 1024 x 320 f32 (20 MiB per buffer, so the
+// footprint is past the cache). Its transposed input steps 1280 bytes between
+// output columns, which is not a multiple of the 2 KiB stride threshold, so
+// the plain walk is kept.
+// CHECK-LABEL: func.func @no_group_3d_batched_non_aligned_stride
+// CHECK-SAME: rock.grid_size = 5120 : i32
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32>
+// CHECK: rock.load_marker {{.*}} views [{{.*}}Merge{160, 32} ["bid"] at [0] -> ["row_block", "col_block"]
+func.func @no_group_3d_batched_non_aligned_stride(%arg0: tensor<5242880xf32>, %arg1: tensor<5242880xf32>, %arg2: tensor<5242880xf32>) -> tensor<5242880xf32> attributes {rock.kernel, rock.nongemm} {
+  %0 = rock.transform %arg0 by <affine_map<(d0, d1, d2) -> ((d0 * 1024 + d1) * 320 + d2)> by [<Unmerge{16, 1024, 320} ["exp0", "exp1", "exp2"] at [0, 1, 2] -> ["dim0"] at [0]>] bounds = [16, 1024, 320] -> [5242880]> : tensor<5242880xf32> to tensor<16x1024x320xf32>
+  %1 = rock.transform %arg1 by <affine_map<(d0, d1, d2) -> ((d0 * 320 + d1) * 1024 + d2)> by [<Unmerge{16, 320, 1024} ["exp0", "exp1", "exp2"] at [0, 1, 2] -> ["dim0"] at [0]>] bounds = [16, 320, 1024] -> [5242880]> : tensor<5242880xf32> to tensor<16x320x1024xf32>
+  %2 = rock.transform %0 by <affine_map<(d0, d1, d2) -> (d0, d2, d1)> by [<PassThrough ["dim0", "dim2", "dim1"] at [0, 1, 2] -> ["dim0", "dim2", "dim1"] at [0, 2, 1]>] bounds = [16, 320, 1024] -> [16, 1024, 320]> : tensor<16x1024x320xf32> to tensor<16x320x1024xf32>
+  %3 = rock.transform %2 by <affine_map<(d0) -> (d0 floordiv 327680, (d0 floordiv 1024) mod 320, d0 mod 1024)> by [<Merge{16, 320, 1024} ["dim0"] at [0] -> ["col0", "col1", "col2"] at [0, 1, 2]>] bounds = [5242880] -> [16, 320, 1024]> : tensor<16x320x1024xf32> to tensor<5242880xf32>
+  %4 = rock.transform %1 by <affine_map<(d0) -> (d0 floordiv 327680, (d0 floordiv 1024) mod 320, d0 mod 1024)> by [<Merge{16, 320, 1024} ["dim0"] at [0] -> ["col0", "col1", "col2"] at [0, 1, 2]>] bounds = [5242880] -> [16, 320, 1024]> : tensor<16x320x1024xf32> to tensor<5242880xf32>
+  %5 = arith.addf %3, %4 : tensor<5242880xf32>
+  %6 = rock.store %5 to %arg2 by set : tensor<5242880xf32> -> tensor<5242880xf32> to tensor<5242880xf32>
+  return %6 : tensor<5242880xf32>
+}
