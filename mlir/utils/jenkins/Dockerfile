@@ -130,6 +130,11 @@ RUN if [ ! -e ${ROCM_PATH}/llvm ]; then ln -s lib/llvm ${ROCM_PATH}/llvm; fi && 
     ${ROCM_PATH}/bin/hipconfig --version && \
     grep -q hipLaunchAttributeClusterDimension ${ROCM_PATH}/include/hip/hip_runtime_api.h
 
+# TheRock does not register its libraries with the dynamic linker; hip-python
+# dlopens libamdhip64.so by bare name.
+RUN echo "${ROCM_PATH}/lib" > /etc/ld.so.conf.d/rocm.conf && ldconfig && \
+    ldconfig -p | grep -q libamdhip64.so
+
 RUN id -u ubuntu >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash ubuntu
 
 # Default to the base image's unprivileged "ubuntu" user (uid 1000). Jenkins
