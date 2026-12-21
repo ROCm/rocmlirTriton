@@ -18,6 +18,7 @@
 // Both operands go into the call, unlike the exp/log expansion powf used to get.
 // OCML: tt.extern_elementwise %{{.*}}, %{{.*}} {{.*}}symbol = "__ocml_pow_f32"
 // OCML-NOT: math.powf
+// OCML: return
 
 module {
   // CHECK: [1 1 1]
