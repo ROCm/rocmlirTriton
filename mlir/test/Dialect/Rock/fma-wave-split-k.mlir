@@ -22,9 +22,9 @@
 //       CHECK:     arith.addf
 //       CHECK:   tt.return %[[SUM]] : tensor<32x16xf32>
 
-// LAYOUT: #[[SPLIT:.*]] = #ttg.blocked<{sizePerThread = [1, 2, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [4, 2, 1], order = [2, 1, 0]}>
+// LAYOUT: #[[$SPLIT:.*]] = #ttg.blocked<{sizePerThread = [1, 2, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [4, 2, 1], order = [2, 1, 0]}>
 // LAYOUT-LABEL: tt.func @split
-//       LAYOUT:   tt.dot {{.*}} -> tensor<4x32x16xf32, #[[SPLIT]]>
+//       LAYOUT:   tt.dot {{.*}} -> tensor<4x32x16xf32, #[[$SPLIT]]>
 tt.func @split(%a: tensor<32x32xf32>, %b: tensor<32x16xf32>, %n: i32) -> tensor<32x16xf32> {
   %c0 = arith.constant 0 : i32
   %c1 = arith.constant 1 : i32
