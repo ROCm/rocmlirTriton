@@ -514,13 +514,6 @@ LogicalResult QuantDotOp::verify() {
     if (!isScaledDataType(aElemType) || !isScaledDataType(bElemType))
       return emitOpError("Scaled quant dot ops only support f4E2M1FN, "
                          "f8E4M3FN and f8E5M2 element types");
-    if (std::optional<uint64_t> blockSize = getBlockSize()) {
-      if (inAShape.size() < 2)
-        return emitOpError("block_size needs A with at least 2 dimensions");
-      int64_t k = inAShape.back();
-      if (!ShapedType::isDynamic(k) && k % *blockSize != 0)
-        return emitOpError("block_size must divide the K dimension");
-    }
     auto isE4M3OnNonFp4 = [](Type elem, Value scale) {
       return isa<Float8E4M3FNType>(getElementTypeOrSelf(scale.getType())) &&
              !isa<Float4E2M1FNType>(elem);
@@ -532,8 +525,6 @@ LogicalResult QuantDotOp::verify() {
       return emitOpError(
           "result type must be a float32 type for scaled quant dot ops");
   } else {
-    if (getBlockSize())
-      return emitOpError("block_size needs scales");
     if (isa<Float4E2M1FNType>(aElemType) || isa<Float4E2M1FNType>(bElemType))
       return emitOpError("Quant Dot ops requires scales to be provided to use "
                          "f4E2M1FN element type");

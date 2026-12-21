@@ -33,6 +33,9 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <numeric>
+#include <optional>
+
 using namespace mlir;
 using mlir::migraphx::MIXRShapedType;
 
@@ -583,6 +586,52 @@ static Value unbroadcastScale(PatternRewriter &rewriter, Location loc,
                                  shapeFinalValue);
 }
 
+/// The number of consecutive values along K that share one scale. MIGraphX
+/// builds a scale as a multibroadcast of [.., K/block, 1, ..] to
+/// [.., K/block, block, ..] followed by a reshape to the shape of the data, so
+/// the block size is the broadcast factor. `kAxis` is K's axis in `scale`.
+/// Transposes and broadcasts over leading batch dimensions that come after the
+/// reshape are looked through. Returns nullopt for a scale built another way.
+static std::optional<int64_t> getScaleBlockSize(Value scale, int64_t kAxis) {
+  while (Operation *def = scale.getDefiningOp()) {
+    if (auto transpose = dyn_cast<migraphx::TransposeOp>(def)) {
+      kAxis = cast<IntegerAttr>(transpose.getPermutation()[kAxis]).getInt();
+      scale = transpose.getInput();
+    } else if (auto broadcast = dyn_cast<migraphx::MultiBroadcastOp>(def)) {
+      kAxis -= cast<MIXRShapedType>(broadcast.getType()).getRank() -
+               cast<MIXRShapedType>(broadcast.getInput().getType()).getRank();
+      if (kAxis < 0)
+        return std::nullopt;
+      scale = broadcast.getInput();
+    } else {
+      break;
+    }
+  }
+  auto reshape = scale.getDefiningOp<migraphx::ReshapeOp>();
+  if (!reshape)
+    return std::nullopt;
+  auto broadcast =
+      reshape.getInput().getDefiningOp<migraphx::MultiBroadcastOp>();
+  if (!broadcast)
+    return std::nullopt;
+  ArrayRef<int64_t> out = cast<MIXRShapedType>(reshape.getType()).getShape();
+  ArrayRef<int64_t> split =
+      cast<MIXRShapedType>(reshape.getInput().getType()).getShape();
+  ArrayRef<int64_t> source =
+      cast<MIXRShapedType>(broadcast.getInput().getType()).getShape();
+  // `split` is `out` with the K axis split into (K/block, block), and the block
+  // axis is the one the broadcast expands.
+  if (split.size() != out.size() + 1 || source.size() != split.size() ||
+      kAxis + 1 >= static_cast<int64_t>(split.size()))
+    return std::nullopt;
+  if (!std::equal(split.begin(), split.begin() + kAxis, out.begin()) ||
+      !std::equal(split.begin() + kAxis + 2, split.end(),
+                  out.begin() + kAxis + 1) ||
+      split[kAxis] * split[kAxis + 1] != out[kAxis] || source[kAxis + 1] != 1)
+    return std::nullopt;
+  return split[kAxis + 1];
+}
+
 template <typename DotType>
 LogicalResult DotConverter<DotType>::matchAndRewrite(
     DotType op, OpAdaptor adaptor, ConversionPatternRewriter &rewriter) const {
@@ -648,10 +697,28 @@ LogicalResult DotConverter<DotType>::matchAndRewrite(
   if constexpr (std::is_same_v<DotType, migraphx::QuantDotOp>) {
     if (hasScales) {
       // Block size for tosa.matmul_t_block_scaled. At this point scales have
-      // already been broadcasted to match A/B shapes, so the block size cannot
-      // be derived from the scale tensor dimensions; MIGraphX gives it, and
-      // without it the block size is 32.
-      const int64_t blockSize = op.getBlockSize().value_or(32);
+      // already been broadcasted to match A/B shapes, so it comes from the
+      // broadcast MIGraphX built them with. A scale that repeats over a larger
+      // block than the GEMM's can be read at the GEMM's block size, so it is
+      // the largest of 32 and 16 that divides both scales' blocks. A scale not
+      // built that way is read in blocks of 32.
+      std::optional<int64_t> scaleBlockA = getScaleBlockSize(
+          op.getScaleA(),
+          cast<MIXRShapedType>(op.getInA().getType()).getRank() - 1);
+      std::optional<int64_t> scaleBlockB = getScaleBlockSize(
+          op.getScaleB(),
+          cast<MIXRShapedType>(op.getInB().getType()).getRank() - 2);
+      int64_t scaleBlock = 32;
+      if (scaleBlockA && scaleBlockB)
+        scaleBlock = std::gcd(*scaleBlockA, *scaleBlockB);
+      else if (scaleBlockA || scaleBlockB)
+        scaleBlock = scaleBlockA.value_or(scaleBlockB.value_or(32));
+      const int64_t blockSize =
+          scaleBlock % 32 == 0 ? 32 : (scaleBlock % 16 == 0 ? 16 : 0);
+      if (blockSize == 0)
+        return op->emitError("scales must repeat in blocks of 16 or 32, but "
+                             "they repeat in blocks of ")
+               << scaleBlock;
       if (batchInfo.kDim % blockSize != 0)
         return op->emitError("K dimension (")
                << batchInfo.kDim << ") must be a multiple of blockSize ("
