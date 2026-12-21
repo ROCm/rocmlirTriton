@@ -1469,7 +1469,7 @@ pipeline {
                                                         echo "Container environment:"
                                                         showEnv()
                                                         setHeartbeat()
-                                                        buildProject('check-rocmlir-build-only ci-performance-scripts', '')
+                                                        buildProject('check-rocmlir-build-only ci-performance-scripts', '-DMLIR_ENABLE_ROCM_RUNNER=ON')
                                                     }
 
                                                     stage("Parameter Sweep") {
@@ -1563,7 +1563,7 @@ pipeline {
                                                     }
 
                                                     stage("Tune rocMLIR") {
-                                                        buildProject('check-rocmlir-build-only ci-performance-scripts', '')
+                                                        buildProject('check-rocmlir-build-only ci-performance-scripts', '-DMLIR_ENABLE_ROCM_RUNNER=ON')
                                                         dir('build') {
                                                             def tuningLog = "tune_rocmlir_${CHIP}.log"
                                                             // Verifying the largest tier1 gemm was measured at 104 minutes
@@ -1796,6 +1796,7 @@ PY
                                                             'check-rocmlir-build-only ci-performance-scripts hipblaslt-benchmark-driver',
                                                             '-DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ ' +
                                                             '-DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang ' +
+                                                            '-DMLIR_ENABLE_ROCM_RUNNER=ON ' +
                                                             '-DROCMLIR_ENABLE_BENCHMARKS=hipblaslt'
                                                         )
                                                     }
@@ -2005,7 +2006,7 @@ PY
                                                         sh '''
                                                             export CXX_COMPILER=/opt/rocm/llvm/bin/clang++
                                                             export C_COMPILER=/opt/rocm/llvm/bin/clang
-                                                            bash cmake.sh -DMLIR_ENABLE_ROCM_RUNNER=OFF
+                                                            bash cmake.sh
                                                             cd build && ninja librockCompiler
                                                         '''
                                                         sh 'cmake --install build --prefix ${WORKSPACE}/MIGraphXDeps'
@@ -2157,7 +2158,7 @@ PY
                                                                     // -fprofile-instr-generate -fcoverage-mapping; that works at any
                                                                     // optimization level.
                                                                     buildProject('check-rocmlir-build-only',
-                                                                                '-DBUILD_FAT_LIBROCKCOMPILER=ON -DLLVM_BUILD_INSTRUMENTED_COVERAGE=ON')
+                                                                                '-DBUILD_FAT_LIBROCKCOMPILER=ON -DMLIR_ENABLE_ROCM_RUNNER=ON -DLLVM_BUILD_INSTRUMENTED_COVERAGE=ON')
                                                                     dir ('build') {
                                                                         // Run tests.
                                                                         collectCoverageData("${LLVM_PROFDATA}", "${LLVM_COV}", "${CODEPATH}")
