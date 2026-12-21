@@ -1346,7 +1346,7 @@ pipeline {
 
                                                     if (params.sharedLib && !params.nightly) {
                                                         stage('Tune selected rocMLIR configs') {
-                                                            buildProject('ci-performance-scripts', '')
+                                                            buildProject('ci-performance-scripts', '-DMLIR_ENABLE_ROCM_RUNNER=ON')
                                                             dir('build') {
                                                                 timeout(time: 60, activity: true, unit: 'MINUTES') {
                                                                     // Tune gemms, fail if the DB is not created
