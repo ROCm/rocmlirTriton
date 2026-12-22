@@ -109,19 +109,12 @@ public:
     HiprtcProgramHandle program(rawProgram);
 
     std::string archOption = std::string("--gpu-architecture=") + gcnArchName;
-    // Work around a bug in the ROCm SDK's RTC runtime header
-    // (hiprtc_runtime.h): for target archs it does not list in its fp8
-    // fast-path / OCP-FNUZ tables (e.g. gfx1170, and older RDNA like gfx1100),
-    // the fp8 conversion helpers get declared `__host__` under `__HIPCC_RTC__`
-    // while their bodies call `__device__`-only casts, so *any* hiprtc compile
-    // fails with "call to __device__ function from __host__ function". This
-    // kernel is pure inline asm and uses no fp8/bf16, so pre-defining the fp8
-    // header's include guard skips that broken (and unused) block entirely.
-    // This is a no-op on archs the SDK already handles (gfx942/gfx1200/...).
-    const char *skipFp8 = "-D_HIP_INCLUDE_HIP_AMD_DETAIL_HIP_FP8_H_=1";
-    const char *options[] = {archOption.c_str(), skipFp8};
+    // Do not skip the fp8 header via its include guard: from ROCm 10.2 the
+    // fp6/fp4 blocks of hiprtc_runtime.h typedef their storage types from the
+    // fp8 ones, so every hiprtc compile would fail.
+    const char *options[] = {archOption.c_str()};
     hiprtcResult compileStatus =
-        hiprtcCompileProgram(program.get(), /*numOptions=*/2, options);
+        hiprtcCompileProgram(program.get(), /*numOptions=*/1, options);
 
     if (compileStatus != HIPRTC_SUCCESS) {
       size_t logSize = 0;
