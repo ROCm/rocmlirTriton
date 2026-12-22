@@ -996,7 +996,9 @@ def RockFmaWaveSplitKLayoutPass
     Runs right after `convert-triton-to-tritongpu`. For each dot tagged by
     `rock-fma-wave-split-k`, sets the result layout to `S` warp groups along
     dimension 0, each laid out over `[M, N]` like the default layout of the
-    unsplit dot with `numWarps / S` warps.
+    unsplit dot with `numWarps / S` warps. The `tt.reduce` that sums the
+    partial tiles gets a layout where each thread holds all `S` partials of its
+    own outputs, so the sum needs no cross-lane or cross-wave step.
   }];
   let dependentDialects = ["triton::TritonDialect",
                            "triton::gpu::TritonGPUDialect"];
