@@ -977,7 +977,7 @@ static void createGemmTuningRangeBF(TuningParamSet *newSpace,
                             /*useBufferAtomics=*/kKnobDefault,
                             /*useReductionLayout=*/kKnobDefault,
                             /*useOptimizeEpilogue=*/kKnobDefault,
-                            /*useBf16x3ForF32=*/kKnobDefault);
+                            /*useBf16x3ForF32=*/kKnobDefault, 1);
                         if (kind == TuningParamSetKind::Full &&
                             failed(tuningInfo->couldBePerformant(info,
                                                                  gemmParams)))
@@ -1017,6 +1017,34 @@ static void createGemmTuningRangeQuick(TuningParamSet *newSpace,
       continue;
     newSpace->tuningRange.insert(cast<RockTuningParamAttrInterface>(param));
   }
+
+  auto module = gemmOp->getParentOfType<ModuleOp>();
+  if (!module ||
+      !module->getAttrOfType<UnitAttr>("rock.tune_fma_wave_split_k") ||
+      !info.gemmAType.isF32() || !info.gemmBType.isF32() ||
+      info.hasFusedReduction || !info.siblingGemms.empty() ||
+      (info.kernelType != KernelType::Conv &&
+       info.kernelType != KernelType::Gemm))
+    return;
+  using triton::amdgpu::ISAFamily;
+  auto family = std::get<0>(rock::getArch(info.arch));
+  if (family != ISAFamily::RDNA3 && family != ISAFamily::RDNA4 &&
+      family != ISAFamily::RDNA4m)
+    return;
+
+  auto addCandidate = [&](int64_t rows, int64_t cols, int64_t depth,
+                          int64_t waves, int64_t split) {
+    if (gemmOp.getGemmSize().k <= depth)
+      return;
+    auto candidate = GemmParamsAttr::get(
+        b.getContext(), rows, cols, depth, 1, 1, waves, 0, 1, 2, 0, 0,
+        kKnobDefault, kKnobDefault, kKnobDefault, kKnobDefault, kKnobDefault,
+        kKnobDefault, kKnobDefault, kKnobDefault, split);
+    newSpace->tuningRange.insert(cast<RockTuningParamAttrInterface>(candidate));
+  };
+  addCandidate(8, 128, 8, 2, 2);
+  addCandidate(8, 128, 16, 4, 4);
+  addCandidate(32, 16, 32, 8, 4);
 }
 
 static void
