@@ -97,7 +97,6 @@ TEST(AmdArchDbTest, InferNumChiplets) {
   EXPECT_EQ(inferNumChiplets("gfx942", 80), 4);
   EXPECT_EQ(inferNumChiplets("gfx942", 120), 1);
   EXPECT_EQ(inferNumChiplets("gfx950", 256), 8);
-  EXPECT_EQ(inferNumChiplets("gfx1310", 32), 1);
   EXPECT_EQ(inferNumChiplets("amdgcn-amd-amdhsa:gfx942:sramecc+:xnack-", 304),
             8);
 }
@@ -138,7 +137,6 @@ TEST(AmdArchDbTest, MinNumCU) {
   EXPECT_EQ(getMinNumCU("gfx1170"), 2);   // GFX1170
   EXPECT_EQ(getMinNumCU("gfx1200"), 12);  // RDNA4
   EXPECT_EQ(getMinNumCU("gfx1250"), 256); // GFX1250
-  EXPECT_EQ(getMinNumCU("gfx1310"), 32);  // GFX1310
 }
 
 // --- getMaxWavesPerEU ---
@@ -151,7 +149,6 @@ TEST(AmdArchDbTest, MaxWavesPerEU) {
   EXPECT_EQ(getMaxWavesPerEU("gfx1170"), 16); // GFX1170
   EXPECT_EQ(getMaxWavesPerEU("gfx1200"), 16); // RDNA4
   EXPECT_EQ(getMaxWavesPerEU("gfx1250"), 16); // GFX1250
-  EXPECT_EQ(getMaxWavesPerEU("gfx1310"), 16); // GFX1310
 }
 
 // --- getVGPRsPerEU ---
@@ -167,7 +164,6 @@ TEST(AmdArchDbTest, VGPRsPerEU) {
   // GFX1250 has Feature1024AddressableVGPRs, not Feature1536VGPRs.
   EXPECT_EQ(getVGPRsPerEU("gfx1250"), 1024);
   EXPECT_EQ(getVGPRsPerEU("gfx1251"), 1024);
-  EXPECT_EQ(getVGPRsPerEU("gfx1310"), 1536);
 }
 
 // --- getWaveSize ---
@@ -181,7 +177,6 @@ TEST(AmdArchDbTest, WaveSize) {
   EXPECT_EQ(getWaveSize("gfx1170"), 32); // GFX1170
   EXPECT_EQ(getWaveSize("gfx1200"), 32); // RDNA4
   EXPECT_EQ(getWaveSize("gfx1250"), 32); // GFX1250
-  EXPECT_EQ(getWaveSize("gfx1310"), 32); // GFX1310
 }
 
 // --- getLDSSize ---
@@ -194,7 +189,6 @@ TEST(AmdArchDbTest, LDSSize) {
   EXPECT_EQ(getLDSSize("gfx1170"), 65536);  // GFX1170: 64 KB (gfx11 core)
   EXPECT_EQ(getLDSSize("gfx1200"), 65536);  // RDNA4: 64 KB
   EXPECT_EQ(getLDSSize("gfx1250"), 327680); // GFX1250: 320 KB
-  EXPECT_EQ(getLDSSize("gfx1310"), 65536);  // GFX1310: 64 KB in public LLVM
 }
 
 // --- getLastLevelCacheSize ---
@@ -211,7 +205,6 @@ TEST(AmdArchDbTest, LastLevelCacheSize) {
   // Fabric Cache Dies.
   EXPECT_EQ(getLastLevelCacheSize("gfx1250"), 192 * kMiB);
   EXPECT_EQ(getLastLevelCacheSize("gfx1251"), 192 * kMiB);
-  EXPECT_EQ(getLastLevelCacheSize("gfx1310"), 256 * kMiB);
 }
 
 // Within one ISA family the discrete parts differ from each other and, above
@@ -231,8 +224,6 @@ TEST(AmdArchDbTest, LastLevelCacheSizePerChip) {
   EXPECT_EQ(getLastLevelCacheSize("gfx1153"), 1 * kMiB);
   // RDNA4.
   EXPECT_EQ(getLastLevelCacheSize("gfx1201"), 64 * kMiB);
-  // gfx1310
-  EXPECT_EQ(getLastLevelCacheSize("gfx1310"), 256 * kMiB);
 }
 
 // The gfx117x caches are unpublished, so they fall back to their ISA family,
@@ -300,8 +291,6 @@ TEST(AmdArchDbTest, MatrixAccelWmma) {
             MatrixAccelKind::None); // GFX1170 (no f32 WMMA inputs)
   EXPECT_EQ(getMatrixAccelKind("gfx1200", e.f32, e.f32),
             MatrixAccelKind::None); // RDNA4
-  EXPECT_EQ(getMatrixAccelKind("gfx1310", e.f16, e.f16),
-            MatrixAccelKind::None); // GFX1310
   // gfx1170 has native fp8 WMMA (WMMA v2); without scales it uses regular WMMA.
   EXPECT_EQ(getMatrixAccelKind("gfx1170", e.f8e4m3fn, e.f8e4m3fn),
             MatrixAccelKind::WMMA); // GFX1170 (fp8 WMMA v2)
@@ -603,7 +592,6 @@ TEST(AmdArchDbTest, TritonLowersTanhToNativeInst) {
   EXPECT_FALSE(tritonLowersTanhToNativeInst("gfx1170")); // GFX1170
   EXPECT_FALSE(tritonLowersTanhToNativeInst("gfx1200")); // RDNA4
   EXPECT_TRUE(tritonLowersTanhToNativeInst("gfx1250"));  // GFX1250
-  EXPECT_FALSE(tritonLowersTanhToNativeInst("gfx1310")); // GFX1310
 }
 
 TEST(AmdArchDbTest, TritonLowersTanhToNativeInstWithTriple) {

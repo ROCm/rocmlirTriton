@@ -510,7 +510,6 @@ int64_t mlir::rock::inferNumChiplets(StringRef arch, int64_t numCUs) {
   case ISAFamily::RDNA3:
   case ISAFamily::RDNA4m:
   case ISAFamily::RDNA4:
-  case ISAFamily::GFX1310:
     return 1;
   }
   llvm_unreachable("unhandled ISAFamily in inferNumChiplets");
@@ -533,8 +532,6 @@ int64_t mlir::rock::getMinNumCU(StringRef arch) {
     return 12;
   case ISAFamily::CDNA5:
     return 256;
-  case ISAFamily::GFX1310:
-    return 32;
   case ISAFamily::Unknown:
     return 1;
   }
@@ -626,8 +623,6 @@ int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
     return 1 * kMiB;
   case ISAFamily::RDNA4:
     return 64 * kMiB;
-  case ISAFamily::GFX1310:
-    return 256 * kMiB;
   case ISAFamily::Unknown: // Unknown arch: assume Infinity-Cache-class LLC.
     return 256 * kMiB;
   }
@@ -647,7 +642,6 @@ int64_t mlir::rock::getMaxWavesPerEU(StringRef arch) {
   case ISAFamily::RDNA4m:
   case ISAFamily::RDNA4:
   case ISAFamily::CDNA5:
-  case ISAFamily::GFX1310:
     return 16;
     break;
   default:
@@ -675,7 +669,6 @@ int64_t mlir::rock::getVGPRsPerEU(StringRef arch) {
   case ISAFamily::RDNA4m:
     return 1024;
   case ISAFamily::RDNA4:
-  case ISAFamily::GFX1310:
     return 1536;
   case ISAFamily::CDNA5:
     return 1024;
@@ -727,7 +720,7 @@ int64_t mlir::rock::getMaxKpack(StringRef arch) {
   if (0x1000 <= n && n < 0x1250) // all of gfx11 + gfx12 < gfx1250
     return 2;
 
-  return 1; // gfx950+, gfx1250+, gfx13xx+, anything else
+  return 1; // gfx950+, gfx1250+, anything else
 }
 
 // A non-power-of-two kPerBlock makes rock-gridwise-gemm-to-blockwise peel the
@@ -762,12 +755,6 @@ bool mlir::rock::tritonLowersTanhToNativeInst(StringRef arch) {
   switch (isaFamily) {
   case ISAFamily::CDNA5:
     return true;
-  case ISAFamily::GFX1310:
-    // TODO(gfx1310): Backend LLVM supports lowering to tanh, but the lowering
-    // logic is currently missing in upstream Triton. Update this to true once
-    // Triton lowers __ocml_tanh_f32 to the native llvm.amdgcn.tanh.f32
-    // intrinsic.
-    return false;
   case ISAFamily::Unknown:
   case ISAFamily::CDNA2:
   case ISAFamily::CDNA3:
