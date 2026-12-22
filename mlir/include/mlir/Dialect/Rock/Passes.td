@@ -965,8 +965,7 @@ def RockAddTritonMetadataPass
   let dependentDialects = ["rock::RockDialect", "func::FuncDialect"];
 }
 
-def RockFmaWaveSplitKPass
-    : Pass<"rock-fma-wave-split-k", "::mlir::ModuleOp"> {
+def RockFmaWaveSplitKPass : Pass<"rock-fma-wave-split-k", "::mlir::ModuleOp"> {
   let summary = "Split the K loop of an FMA tt.dot across the waves of a "
                 "workgroup";
   let description = [{
@@ -977,8 +976,9 @@ def RockFmaWaveSplitKPass
     pass permits FP32 reassociation and may change rounding. The dots are
     tagged with `rock.wave_split_k` so that `rock-fma-wave-split-k-layout`
     can place the warps on the split dimension, giving each group of
-    `numWarps / S` warps a 1/S share of the reduction and keeping the
-    per-thread tile unchanged. Meant for GEMMs that have no matrix
+    `numWarps / S` warps a 1/S share of the reduction. The per-thread tile
+    matches an unsplit dot with `numWarps / S` warps, not necessarily the
+    original `numWarps`-warp dot. Meant for GEMMs that have no matrix
     instruction (FP32 on RDNA), where a small M x N leaves too few waves to
     hide latency.
   }];
@@ -996,7 +996,9 @@ def RockFmaWaveSplitKLayoutPass
     Runs right after `convert-triton-to-tritongpu`. For each dot tagged by
     `rock-fma-wave-split-k`, sets the result layout to `S` warp groups along
     dimension 0, each laid out over `[M, N]` like the default layout of the
-    unsplit dot with `numWarps / S` warps.
+    unsplit dot with `numWarps / S` warps. The `tt.reduce` that sums the
+    partial tiles gets a layout where each thread holds all `S` partials of its
+    own outputs, so the sum needs no cross-lane or cross-wave step.
   }];
   let dependentDialects = ["triton::TritonDialect",
                            "triton::gpu::TritonGPUDialect"];

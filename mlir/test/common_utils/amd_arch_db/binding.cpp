@@ -36,8 +36,7 @@ PYBIND11_MODULE(amd_arch_db, m) {
       .value("RDNA3", ISAFamily::RDNA3)
       .value("RDNA4m", ISAFamily::RDNA4m)
       .value("RDNA4", ISAFamily::RDNA4)
-      .value("CDNA5", ISAFamily::CDNA5)
-      .value("GFX1310", ISAFamily::GFX1310);
+      .value("CDNA5", ISAFamily::CDNA5);
 
   m.def(
       "get_isa_family",

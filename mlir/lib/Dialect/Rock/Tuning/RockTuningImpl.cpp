@@ -1552,6 +1552,13 @@ static std::optional<StringLiteral> getTuningF8TypeStr(Type type) {
   return std::nullopt;
 }
 
+// Scaled GEMMs can also mix fp8 with fp4, as rocmlir-gen's -t fp8_f4E2M1FN
+static std::optional<StringLiteral> getTuningScaledTypeStr(Type type) {
+  if (isa<Float4E2M1FNType>(type))
+    return StringLiteral("f4E2M1FN");
+  return getTuningF8TypeStr(type);
+}
+
 static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
                                          SmallVectorImpl<char> &out) {
   int64_t numCU = rock::getNumCUValue(gemmIF);
@@ -1676,8 +1683,9 @@ static LogicalResult getTuningProblemStr(rock::RockGemmWrapperInterface gemmIF,
                isa<Float4E2M1FNType>(elemTypeB)) {
       problemOS << "f4E2M1FN";
     } else {
-      auto aString = getTuningF8TypeStr(elemTypeA);
-      auto bString = getTuningF8TypeStr(elemTypeB);
+      auto typeStr = isScaledGemm ? getTuningScaledTypeStr : getTuningF8TypeStr;
+      auto aString = typeStr(elemTypeA);
+      auto bString = typeStr(elemTypeB);
       if (aString && bString)
         problemOS << llvm::formatv("{0}_{1}", *aString, *bString);
       else

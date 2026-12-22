@@ -1,5 +1,6 @@
 // RUN: rocmlir-opt -rock-fma-wave-split-k="split-k=4 num-warps=8" --split-input-file %s | FileCheck %s
 // RUN: rocmlir-opt -rock-fma-wave-split-k="split-k=4 num-warps=8" -convert-triton-to-tritongpu="target=hip:gfx1201 num-warps=8 threads-per-warp=32" -rock-fma-wave-split-k-layout --split-input-file %s | FileCheck %s --check-prefix=LAYOUT
+// RUN: rocmlir-opt -rock-fma-wave-split-k="split-k=4 num-warps=8" -convert-triton-to-tritongpu="target=hip:gfx1201 num-warps=8 threads-per-warp=32" -rock-fma-wave-split-k-layout -tritongpu-remove-layout-conversions --split-input-file %s | FileCheck %s --check-prefix=PINNED
 // RUN: rocmlir-opt -rock-fma-wave-split-k="split-k=4 num-warps=2" --split-input-file %s | FileCheck %s --check-prefix=SKIP
 // RUN: rocmlir-opt -rock-fma-wave-split-k --split-input-file %s | FileCheck %s --check-prefix=SKIP
 
@@ -22,9 +23,20 @@
 //       CHECK:     arith.addf
 //       CHECK:   tt.return %[[SUM]] : tensor<32x16xf32>
 
-// LAYOUT: #[[SPLIT:.*]] = #ttg.blocked<{sizePerThread = [1, 2, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [4, 2, 1], order = [2, 1, 0]}>
+// LAYOUT: #[[$SPLIT:.*]] = #ttg.blocked<{sizePerThread = [1, 2, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [4, 2, 1], order = [2, 1, 0]}>
 // LAYOUT-LABEL: tt.func @split
-//       LAYOUT:   tt.dot {{.*}} -> tensor<4x32x16xf32, #[[SPLIT]]>
+//       LAYOUT:   tt.dot {{.*}} -> tensor<4x32x16xf32, #[[$SPLIT]]>
+
+// Each thread holds all 4 partials of its outputs when they are summed, and
+// remove-layout-conversions keeps it that way.
+
+// PINNED-DAG: #[[$DOT:.*]] = #ttg.blocked<{sizePerThread = [1, 2, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [4, 2, 1], order = [2, 1, 0]}>
+// PINNED-DAG: #[[$LOCAL:.*]] = #ttg.blocked<{sizePerThread = [4, 1, 2], threadsPerWarp = [1, 4, 8], warpsPerCTA = [1, 8, 1], order = [2, 1, 0]}>
+// PINNED-LABEL: tt.func @split
+//       PINNED:   %[[LOOP:.*]] = scf.for
+//       PINNED:   %[[PART:.*]] = ttg.convert_layout %[[LOOP]] : tensor<4x32x16xf32, #[[$DOT]]> -> tensor<4x32x16xf32, #[[$LOCAL]]>
+//       PINNED:   %[[PIN:.*]] = tt.reshape %[[PART]] efficient_layout : tensor<4x32x16xf32, #[[$LOCAL]]> -> tensor<4x1x32x16xf32
+//       PINNED:   "tt.reduce"(%[[PIN]]) <{axis = 0 : i32}>
 tt.func @split(%a: tensor<32x32xf32>, %b: tensor<32x16xf32>, %n: i32) -> tensor<32x16xf32> {
   %c0 = arith.constant 0 : i32
   %c1 = arith.constant 1 : i32
@@ -72,6 +84,26 @@ tt.func @nonzero(%a: tensor<32x32xf32>, %b: tensor<32x16xf32>, %n: i32) -> tenso
     scf.yield %d : tensor<32x16xf32>
   }
   tt.return %r : tensor<32x16xf32>
+}
+
+// -----
+
+// Fewer outputs than threads: the sum keeps its default layout.
+
+// CHECK-LABEL: tt.func @small_tile
+// LAYOUT-LABEL: tt.func @small_tile
+//       LAYOUT:   tt.dot {{.*}}rock.wave_split_k = 4
+//   LAYOUT-NOT:   efficient_layout
+//       LAYOUT:   tt.return
+tt.func @small_tile(%a: tensor<8x32xf32>, %b: tensor<32x16xf32>, %n: i32) -> tensor<8x16xf32> {
+  %c0 = arith.constant 0 : i32
+  %c1 = arith.constant 1 : i32
+  %zero = arith.constant dense<0.000000e+00> : tensor<8x16xf32>
+  %r = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<8x16xf32>) : i32 {
+    %d = tt.dot %a, %b, %acc : tensor<8x32xf32> * tensor<32x16xf32> -> tensor<8x16xf32>
+    scf.yield %d : tensor<8x16xf32>
+  }
+  tt.return %r : tensor<8x16xf32>
 }
 
 // -----

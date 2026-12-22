@@ -107,14 +107,14 @@ func.func @quant_dot_only_scale_b(
 
 // -----
 
-// Test: Scaled quant_dot with non-f4E2M1FN inputs (should fail)
+// Test: Scaled quant_dot with integer inputs (should fail)
 func.func @quant_dot_wrong_input_type(
   %arg0: !migraphx.shaped<2x32x64xi8, 2048x64x1>, 
   %arg1: !migraphx.shaped<2x64x32xi8, 2048x32x1>,
   %arg2: !migraphx.shaped<2x32x64xf32, 2048x64x1>,
   %arg3: !migraphx.shaped<2x64x32xf32, 2048x32x1>
 ) -> !migraphx.shaped<2x32x32xf32, 1024x32x1> {
-  // expected-error @+1 {{'migraphx.quant_dot' op Scaled quant dot ops only support f4E2M1FN element type}}
+  // expected-error @+1 {{'migraphx.quant_dot' op Scaled quant dot ops only support f4E2M1FN, f8E4M3FN and f8E5M2 element types}}
   %0 = migraphx.quant_dot
        %arg0 scaled by %arg2,
        %arg1 scaled by %arg3
@@ -128,14 +128,14 @@ func.func @quant_dot_wrong_input_type(
 
 // -----
 
-// Test: Scaled quant_dot with FP8 inputs (should fail - requires f4E2M1FN)
-func.func @quant_dot_fp8_inputs(
+// Test: Scaled quant_dot with FNUZ FP8 inputs (should fail - OCP formats only)
+func.func @quant_dot_fp8_fnuz_inputs(
   %arg0: !migraphx.shaped<4x8x16xf8E4M3FNUZ, 128x16x1>, 
   %arg1: !migraphx.shaped<4x16x8xf8E5M2FNUZ, 128x8x1>,
   %arg2: !migraphx.shaped<4x8x16xf8E8M0FNU, 128x16x1>,
   %arg3: !migraphx.shaped<4x16x8xf8E8M0FNU, 128x8x1>
 ) -> !migraphx.shaped<4x8x8xf32, 64x8x1> {
-  // expected-error @+1 {{input types must have the same element type}}
+  // expected-error @+1 {{Scaled quant dot ops only support f4E2M1FN, f8E4M3FN and f8E5M2 element types}}
   %0 = migraphx.quant_dot
        %arg0 scaled by %arg2,
        %arg1 scaled by %arg3
@@ -149,21 +149,21 @@ func.func @quant_dot_fp8_inputs(
 
 // -----
 
-// Test: Mismatched input types for scaled quant_dot
-func.func @quant_dot_mismatched_inputs(
-  %arg0: !migraphx.shaped<1x16x512xf4E2M1FN, 8192x512x1>, 
+// Test: f8E4M3FN scales on fp8 data (should fail - only fp4 data takes them)
+func.func @quant_dot_e4m3_scales_on_fp8(
+  %arg0: !migraphx.shaped<1x16x512xf4E2M1FN, 8192x512x1>,
   %arg1: !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>,
   %arg2: !migraphx.shaped<1x16x512xf32, 8192x512x1>,
-  %arg3: !migraphx.shaped<1x512x16xf32, 8192x16x1>
+  %arg3: !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>
 ) -> !migraphx.shaped<1x16x16xf32, 256x16x1> {
-  // expected-error @+1 {{input types must have the same element type}}
+  // expected-error @+1 {{f8E4M3FN scales are only supported on f4E2M1FN data}}
   %0 = migraphx.quant_dot
        %arg0 scaled by %arg2,
        %arg1 scaled by %arg3
      : !migraphx.shaped<1x16x512xf4E2M1FN, 8192x512x1> scaled by
        !migraphx.shaped<1x16x512xf32, 8192x512x1>,
        !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1> scaled by
-       !migraphx.shaped<1x512x16xf32, 8192x16x1>
+       !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>
      -> !migraphx.shaped<1x16x16xf32, 256x16x1>
   return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
 }

@@ -506,11 +506,21 @@ LogicalResult QuantDotOp::verify() {
         return emitOpError(
             "scaleB shape must have the same dimensions as the input types");
     }
-    if (aElemType != bElemType)
-      return emitOpError("input types must have the same element type");
-    if (!isa<Float4E2M1FNType>(aElemType) || !isa<Float4E2M1FNType>(bElemType))
-      return emitOpError(
-          "Scaled quant dot ops only support f4E2M1FN element type");
+    // Scaled GEMMs take OCP fp8 and fp4 data, mixed or not. Whether the
+    // architecture takes a data and scale pair is checked on rock.gemm.
+    auto isScaledDataType = [](Type t) {
+      return isa<Float4E2M1FNType, Float8E4M3FNType, Float8E5M2Type>(t);
+    };
+    if (!isScaledDataType(aElemType) || !isScaledDataType(bElemType))
+      return emitOpError("Scaled quant dot ops only support f4E2M1FN, "
+                         "f8E4M3FN and f8E5M2 element types");
+    auto isE4M3OnNonFp4 = [](Type elem, Value scale) {
+      return isa<Float8E4M3FNType>(getElementTypeOrSelf(scale.getType())) &&
+             !isa<Float4E2M1FNType>(elem);
+    };
+    if (isE4M3OnNonFp4(aElemType, getScaleA()) ||
+        isE4M3OnNonFp4(bElemType, getScaleB()))
+      return emitOpError("f8E4M3FN scales are only supported on f4E2M1FN data");
     if (!isa<Float32Type>(resultType.getElementType()))
       return emitOpError(
           "result type must be a float32 type for scaled quant dot ops");

@@ -209,9 +209,7 @@ bool supportsTDM(StringRef arch);
 /// `convert-builtin-func-to-llvm` pass
 /// (`third_party/amd/lib/TritonAMDGPUToLLVM/BuiltinFuncToLLVM.cpp`) and is
 /// gated on `ISAFamily::GFX1250` exactly, so this mirrors that gate rather
-/// than LLVM's `FeatureTanhInsts`. The two do not agree: LLVM gives gfx13 the
-/// feature as well, but Triton leaves the call there as a full OCML library
-/// call, which is the slower path this predicate exists to avoid choosing.
+/// than LLVM's `FeatureTanhInsts`.
 ///
 /// Implemented as an exhaustive switch over the ISA families rather than an
 /// equality against GFX1250, so that a Triton bump adding a family fails to

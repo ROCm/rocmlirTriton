@@ -33,6 +33,9 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 
+#include <numeric>
+#include <optional>
+
 using namespace mlir;
 using mlir::migraphx::MIXRShapedType;
 
@@ -518,7 +521,7 @@ computeBatchFlattenInfo(ArrayRef<int64_t> shapeA, ArrayRef<int64_t> shapeB,
 /// Returns the reshaped A and B tensors.
 static std::pair<Value, Value>
 reshapeTo3DForMatmul(PatternRewriter &rewriter, Location loc, Value inA,
-                     Value inB, const BatchFlattenInfo &info, Type elementTy) {
+                     Value inB, const BatchFlattenInfo &info) {
   Value inAReshaped = inA;
   Value inBReshaped = inB;
 
@@ -527,12 +530,15 @@ reshapeTo3DForMatmul(PatternRewriter &rewriter, Location loc, Value inA,
     SmallVector<int64_t> newDimsB = {info.newBatch, info.kDim, info.nDim};
 
     auto newDimsAValue = tosa::getTosaConstShape(rewriter, loc, newDimsA);
-    RankedTensorType newAType = RankedTensorType::get(newDimsA, elementTy);
+    // A and B may have different element types (mixed fp8/fp4 scaled GEMMs)
+    RankedTensorType newAType =
+        RankedTensorType::get(newDimsA, getElementTypeOrSelf(inA.getType()));
     inAReshaped =
         tosa::ReshapeOp::create(rewriter, loc, newAType, inA, newDimsAValue);
 
     auto newDimsBValue = tosa::getTosaConstShape(rewriter, loc, newDimsB);
-    RankedTensorType newBType = RankedTensorType::get(newDimsB, elementTy);
+    RankedTensorType newBType =
+        RankedTensorType::get(newDimsB, getElementTypeOrSelf(inB.getType()));
     inBReshaped =
         tosa::ReshapeOp::create(rewriter, loc, newBType, inB, newDimsBValue);
   }
@@ -578,6 +584,52 @@ static Value unbroadcastScale(PatternRewriter &rewriter, Location loc,
   RankedTensorType finalType = RankedTensorType::get(shapeFinal, elementType);
   return tosa::ReshapeOp::create(rewriter, loc, finalType, scaleSliced,
                                  shapeFinalValue);
+}
+
+/// The number of consecutive values along K that share one scale. MIGraphX
+/// builds a scale as a multibroadcast of [.., K/block, 1, ..] to
+/// [.., K/block, block, ..] followed by a reshape to the shape of the data, so
+/// the block size is the broadcast factor. `kAxis` is K's axis in `scale`.
+/// Transposes and broadcasts over leading batch dimensions that come after the
+/// reshape are looked through. Returns nullopt for a scale built another way.
+static std::optional<int64_t> getScaleBlockSize(Value scale, int64_t kAxis) {
+  while (Operation *def = scale.getDefiningOp()) {
+    if (auto transpose = dyn_cast<migraphx::TransposeOp>(def)) {
+      kAxis = cast<IntegerAttr>(transpose.getPermutation()[kAxis]).getInt();
+      scale = transpose.getInput();
+    } else if (auto broadcast = dyn_cast<migraphx::MultiBroadcastOp>(def)) {
+      kAxis -= cast<MIXRShapedType>(broadcast.getType()).getRank() -
+               cast<MIXRShapedType>(broadcast.getInput().getType()).getRank();
+      if (kAxis < 0)
+        return std::nullopt;
+      scale = broadcast.getInput();
+    } else {
+      break;
+    }
+  }
+  auto reshape = scale.getDefiningOp<migraphx::ReshapeOp>();
+  if (!reshape)
+    return std::nullopt;
+  auto broadcast =
+      reshape.getInput().getDefiningOp<migraphx::MultiBroadcastOp>();
+  if (!broadcast)
+    return std::nullopt;
+  ArrayRef<int64_t> out = cast<MIXRShapedType>(reshape.getType()).getShape();
+  ArrayRef<int64_t> split =
+      cast<MIXRShapedType>(reshape.getInput().getType()).getShape();
+  ArrayRef<int64_t> source =
+      cast<MIXRShapedType>(broadcast.getInput().getType()).getShape();
+  // `split` is `out` with the K axis split into (K/block, block), and the block
+  // axis is the one the broadcast expands.
+  if (split.size() != out.size() + 1 || source.size() != split.size() ||
+      kAxis + 1 >= static_cast<int64_t>(split.size()))
+    return std::nullopt;
+  if (!std::equal(split.begin(), split.begin() + kAxis, out.begin()) ||
+      !std::equal(split.begin() + kAxis + 2, split.end(),
+                  out.begin() + kAxis + 1) ||
+      split[kAxis] * split[kAxis + 1] != out[kAxis] || source[kAxis + 1] != 1)
+    return std::nullopt;
+  return split[kAxis + 1];
 }
 
 template <typename DotType>
@@ -633,23 +685,40 @@ LogicalResult DotConverter<DotType>::matchAndRewrite(
   // dimensions, and when batch broadcasting flattens A's batch into M, B still
   // needs its batch flattened to match.
   auto [inAReshaped, inBReshaped] =
-      reshapeTo3DForMatmul(rewriter, loc, inA, inB, batchInfo, elementTy);
+      reshapeTo3DForMatmul(rewriter, loc, inA, inB, batchInfo);
 
   Value matmulResult;
   Operation *matmulResultOp = nullptr;
 
-  // Handle scaled quant_dot -> tosa.matmul_t_block_scaled.
+  // Handle scaled quant_dot -> tosa.matmul_t_block_scaled, or the rocmlir
+  // scaled_matmul custom op for what TOSA can't express.
   // QuantDotOp without scales falls through to the regular tosa.matmul path
   // below (scales are optional in quant_dot).
   if constexpr (std::is_same_v<DotType, migraphx::QuantDotOp>) {
     if (hasScales) {
       // Block size for tosa.matmul_t_block_scaled. At this point scales have
-      // already been broadcasted to match A/B shapes, so the block size cannot
-      // be derived from the scale tensor dimensions.
-      // At present blockSize is hardcoded to 32 for MI355 as it only supports
-      // blockSize of 32. This should be made attribute to allow for different
-      // block sizes for future architectures.
-      static constexpr int64_t blockSize = 32;
+      // already been broadcasted to match A/B shapes, so it comes from the
+      // broadcast MIGraphX built them with. A scale that repeats over a larger
+      // block than the GEMM's can be read at the GEMM's block size, so it is
+      // the largest of 32 and 16 that divides both scales' blocks. A scale not
+      // built that way is read in blocks of 32.
+      std::optional<int64_t> scaleBlockA = getScaleBlockSize(
+          op.getScaleA(),
+          cast<MIXRShapedType>(op.getInA().getType()).getRank() - 1);
+      std::optional<int64_t> scaleBlockB = getScaleBlockSize(
+          op.getScaleB(),
+          cast<MIXRShapedType>(op.getInB().getType()).getRank() - 2);
+      int64_t scaleBlock = 32;
+      if (scaleBlockA && scaleBlockB)
+        scaleBlock = std::gcd(*scaleBlockA, *scaleBlockB);
+      else if (scaleBlockA || scaleBlockB)
+        scaleBlock = scaleBlockA.value_or(scaleBlockB.value_or(32));
+      const int64_t blockSize =
+          scaleBlock % 32 == 0 ? 32 : (scaleBlock % 16 == 0 ? 16 : 0);
+      if (blockSize == 0)
+        return op->emitError("scales must repeat in blocks of 16 or 32, but "
+                             "they repeat in blocks of ")
+               << scaleBlock;
       if (batchInfo.kDim % blockSize != 0)
         return op->emitError("K dimension (")
                << batchInfo.kDim << ") must be a multiple of blockSize ("
@@ -687,11 +756,11 @@ LogicalResult DotConverter<DotType>::matchAndRewrite(
                            batchInfo.needsReshape, scaleA3DShape, scaleA4DShape,
                            scaleASliceSize, unbroadcastedScaleAShape);
 
-      // tosa.matmul_t_block_scaled requires scale element type f8E8M0FNU.
-      // MIGraphX may provide f32 scales, so cast if needed.
+      // MIGraphX provides MX scales as f32, so cast those to f8E8M0FNU.
+      // f8E4M3FN scales are kept.
       Type mxfpScaleType = Float8E8M0FNUType::get(rewriter.getContext());
       auto castScaleToMXFP = [&](Value v, Type elemTy) {
-        if (elemTy == mxfpScaleType)
+        if (elemTy == mxfpScaleType || isa<Float8E4M3FNType>(elemTy))
           return v;
         return rewriter.createOrFold<tosa::CastOp>(
             loc, cast<RankedTensorType>(v.getType()).clone(mxfpScaleType), v);
@@ -731,16 +800,35 @@ LogicalResult DotConverter<DotType>::matchAndRewrite(
       RankedTensorType matmulOutputType =
           RankedTensorType::get(newDimsOut, newOutElementTy);
 
-      // Create tosa.matmul_t_block_scaled
-      auto blockSizeAttr = mlir::tosa::BlockSizeAttr::get(
-          rewriter.getContext(), mlir::tosa::BlockSize::BLOCK_SIZE_32);
-
-      auto matmulOp = tosa::MatmulTBlockScaledOp::create(
-          rewriter, loc, matmulOutputType, inAReshaped, scaleAUnbroadcasted,
-          bDataTransposed, scaleBTransposed, blockSizeAttr);
-
-      matmulResult = matmulOp.getResult();
-      matmulResultOp = matmulOp;
+      // tosa.matmul_t_block_scaled takes one MX data type, f8E8M0FNU scales
+      // and blocks of 32. Mixed data, f8E4M3FN scales and blocks of 16 go to
+      // rock.gemm through the rocmlir scaled_matmul custom op, which TosaToRock
+      // lowers the same way.
+      bool isTosaBlockScaled =
+          elementTy == elementTyB && blockSize == 32 &&
+          getElementTypeOrSelf(scaleAUnbroadcasted.getType()) ==
+              mxfpScaleType &&
+          getElementTypeOrSelf(scaleBTransposed.getType()) == mxfpScaleType;
+      if (isTosaBlockScaled) {
+        auto blockSizeAttr = mlir::tosa::BlockSizeAttr::get(
+            rewriter.getContext(), mlir::tosa::BlockSize::BLOCK_SIZE_32);
+        auto matmulOp = tosa::MatmulTBlockScaledOp::create(
+            rewriter, loc, matmulOutputType, inAReshaped, scaleAUnbroadcasted,
+            bDataTransposed, scaleBTransposed, blockSizeAttr);
+        matmulResult = matmulOp.getResult();
+        matmulResultOp = matmulOp;
+      } else {
+        auto customOp = tosa::CustomOp::create(
+            rewriter, loc, TypeRange{matmulOutputType},
+            /*operator_name=*/ROCK_CUSTOMOP_SCALED_MATMUL,
+            /*domain_name=*/ROCK_CUSTOMOP_DOMAIN_NAME,
+            /*implementation_attrs=*/"",
+            ValueRange{inAReshaped, scaleAUnbroadcasted, bDataTransposed,
+                       scaleBTransposed});
+        customOp->setAttr("block_size", rewriter.getI64IntegerAttr(blockSize));
+        matmulResult = customOp.getResult(0);
+        matmulResultOp = customOp;
+      }
     }
   }
 

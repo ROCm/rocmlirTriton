@@ -29,7 +29,8 @@
 //
 // and rock-fma-wave-split-k-layout (TTGIR, right after
 // convert-triton-to-tritongpu) puts the warps on dim 0 of that dot, so S warp
-// groups each reduce 1/S of K with the original per-thread tile. The pass
+// groups each reduce 1/S of K. Each group uses the per-thread tile of an
+// unsplit dot with numWarps / S warps. The pass
 // wraps the dot in ttg.convert_layout ops:
 //
 //   %a = ttg.convert_layout %a0 : #orig -> #dot_op<{opIdx = 0, parent = #S}>
@@ -38,8 +39,18 @@
 //   %d = tt.dot %a, %b, %c {rock.wave_split_k = S} : ... -> <SxMxN, #S>
 //   %r = ttg.convert_layout %d : #S -> #orig
 //
-// where #S = blocked<{warpsPerCTA = [S, wM, wN], order = [2, 1, 0]}>. The
-// partial tiles are added once (through LDS) after the loop.
+// where #S = blocked<{warpsPerCTA = [S, wM, wN], order = [2, 1, 0]}>.
+//
+// The sum after the loop gets a layout where each thread holds all S partials
+// of its own outputs, so they cross LDS once and are added in registers:
+//
+//   %p = ttg.convert_layout %r3 : #orig -> #T
+//   %q = tt.reshape %p efficient_layout : <SxMxN, #T> -> <Sx1xMxN>
+//   %s = tt.reduce(%q) axis = 0 : <1xMxN>
+//
+// where #T = blocked<{sizePerThread = [S, 1, c], warpsPerCTA = [1, wM, wN]}>.
+// The efficient_layout reshape is what stops remove-layout-conversions from
+// folding #T back into #S.
 //
 //===----------------------------------------------------------------------===//
 
@@ -168,6 +179,7 @@ static void splitLoop(scf::ForOp forOp, unsigned idx, ArrayRef<tt::DotOp> chain,
   // TTIR: sum the S partial tiles once, after the loop.
   b.setInsertionPointAfter(forOp);
   auto reduce = tt::ReduceOp::create(b, loc, ValueRange{partials}, 0);
+  reduce->setDiscardableAttr(kSplitAttr, b.getI64IntegerAttr(s));
   Block *combine = b.createBlock(&reduce.getCombineOp());
   Type f32 = accTy.getElementType();
   combine->addArguments({f32, f32}, {loc, loc});
@@ -196,6 +208,47 @@ void RockFmaWaveSplitKPass::runOnOperation() {
       return;
     }
   });
+}
+
+// Sum the partial tiles inside each thread, in the layout tritongpu-coalesce
+// gives an [M, N] store.
+static void layoutPartialSum(tt::ReduceOp reduce, int threadsPerWarp) {
+  Value src = reduce.getSrcs()[0];
+  auto srcTy = cast<RankedTensorType>(src.getType());
+  auto resTy = cast<RankedTensorType>(reduce.getResult()[0].getType());
+  int64_t s = srcTy.getShape()[0];
+  int64_t m = srcTy.getShape()[1];
+  int64_t n = srcTy.getShape()[2];
+  int numWarps = ttg::lookupNumWarps(reduce);
+  int64_t perThread = m * n / (numWarps * threadsPerWarp);
+  // Fewer outputs than threads would make several threads repeat the sum.
+  if (perThread < 1)
+    return;
+
+  MLIRContext *ctx = reduce.getContext();
+  unsigned contig = std::min<int64_t>({4, perThread, n});
+  auto enc2 = ttg::BlockedEncodingAttr::get(
+      ctx, {m, n}, {1, contig}, {1, 0}, numWarps, threadsPerWarp,
+      ttg::CGAEncodingAttr::get1CTALayout(ctx, 2));
+  auto enc3 = ttg::BlockedEncodingAttr::get(
+      ctx, {static_cast<unsigned>(s), 1, contig},
+      {1, enc2.getThreadsPerWarp()[0], enc2.getThreadsPerWarp()[1]},
+      {1, enc2.getWarpsPerCTA()[0], enc2.getWarpsPerCTA()[1]}, {2, 1, 0},
+      ttg::CGAEncodingAttr::get1CTALayout(ctx, 3));
+
+  OpBuilder b(reduce);
+  Location loc = reduce.getLoc();
+  Value local =
+      ttg::ConvertLayoutOp::create(b, loc, srcTy.cloneWithEncoding(enc3), src);
+  // The unit dim keeps the reshape from folding away as a no-op.
+  auto pinned = tt::ReshapeOp::create(b, loc, {s, 1, m, n}, local);
+  pinned.setEfficientLayout(true);
+  auto sum = tt::ReduceOp::create(b, loc, ValueRange{pinned}, 0);
+  sum.getCombineOp().takeBody(reduce.getCombineOp());
+  Value tile = tt::ReshapeOp::create(b, loc, {m, n}, sum.getResult()[0]);
+  Value back = ttg::ConvertLayoutOp::create(b, loc, resTy, tile);
+  reduce.getResult()[0].replaceAllUsesWith(back);
+  reduce.erase();
 }
 
 void RockFmaWaveSplitKLayoutPass::runOnOperation() {
@@ -270,4 +323,12 @@ void RockFmaWaveSplitKLayoutPass::runOnOperation() {
     dot.getD().replaceAllUsesWith(back);
     dot.erase();
   }
+
+  SmallVector<tt::ReduceOp> sums;
+  mod.walk([&](tt::ReduceOp reduce) {
+    if (reduce->hasAttr(kSplitAttr))
+      sums.push_back(reduce);
+  });
+  for (tt::ReduceOp reduce : sums)
+    layoutPartialSum(reduce, threadsPerWarp);
 }
