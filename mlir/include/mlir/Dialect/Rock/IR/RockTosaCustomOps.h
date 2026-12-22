@@ -16,5 +16,9 @@
 #define ROCK_CUSTOMOP_UNSIGNED_CAST "unsigned_cast"
 #define ROCK_CUSTOMOP_FP_TO_INT_CAST "fp_to_int_cast"
 #define ROCK_CUSTOMOP_EXPAND_STRIDES "expand_strides"
+// Block-scaled matmul that tosa.matmul_t_block_scaled can't express: operands
+// (A [b, m, k], A scale [b, m, k / block], B [b, n, k], B scale
+// [b, n, k / block]), with a "block_size" i64 attribute.
+#define ROCK_CUSTOMOP_SCALED_MATMUL "scaled_matmul"
 
 #endif // ROCK_TOSA_CUSTOM_OPS_H

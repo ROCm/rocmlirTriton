@@ -64,7 +64,10 @@ private:
   Value applyScale(PatternRewriter &rewriter, Location loc, Value input,
                    Value scale, Type targetElemType) const {
     Type f8E8M0Type = Float8E8M0FNUType::get(rewriter.getContext());
-    scale = convertToType(rewriter, loc, scale, f8E8M0Type);
+    // f8E4M3FN scales are used as they are
+    if (!isa<Float8E4M3FNType>(
+            cast<MIXRShapedType>(scale.getType()).getElementType()))
+      scale = convertToType(rewriter, loc, scale, f8E8M0Type);
     Value convertedScale = convertToType(rewriter, loc, scale, targetElemType);
     Value convertedInput = convertToType(rewriter, loc, input, targetElemType);
 
