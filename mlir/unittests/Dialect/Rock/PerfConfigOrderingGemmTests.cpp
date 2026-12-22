@@ -712,7 +712,8 @@ TEST(PerfConfigOrderingGemmTest, TuningSpaceIncludesNonPow2KDivisors) {
 TEST(PerfConfigOrderingGemmTest, WaveSplitRequiresOptInAndRdnaF32) {
   auto factors = [](TuningSpaceGemmEnv &env, bool enable) {
     if (enable)
-      (*env.module)->setAttr("rock.tune_fma_wave_split_k", UnitAttr::get(&env.ctx));
+      (*env.module)
+          ->setAttr("rock.tune_fma_wave_split_k", UnitAttr::get(&env.ctx));
     std::unique_ptr<TuningParamSet> space(
         createTunableParamSpace(*env.module, TuningParamSetKind::Quick));
     std::set<int64_t> result;

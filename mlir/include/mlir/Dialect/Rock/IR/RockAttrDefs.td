@@ -336,7 +336,7 @@ class Rock_PerfConfigSchema<string prefix, dag params,
                             list<RockPerfConfigField> tileFields,
                             list<RockPerfConfigField> extraFields = []> {
   list<RockPerfConfigField> fields =
-                  !listconcat(tileFields, kRockCommonPerfConfigFields, extraFields);
+      !listconcat(tileFields, kRockCommonPerfConfigFields, extraFields);
 
   list<string> keys = !foreach(f, fields, f.key);
   list<string> paramNames =
@@ -436,8 +436,8 @@ defvar kRockGemmParams = (ins "int64_t":$mPerBlock, "int64_t":$nPerBlock,
 def Rock_GemmParamsSchema
     : Rock_PerfConfigSchema<"gemm", kRockGemmParams,
                             [RockPerfConfigField<"mPerBlock", 32>,
-                 RockPerfConfigField<"nPerBlock", 32>],
-                [RockPerfConfigField<"fmaWaveSplitK", 1>]>;
+                             RockPerfConfigField<"nPerBlock", 32>],
+                            [RockPerfConfigField<"fmaWaveSplitK", 1>]>;
 
 def Rock_GemmParamsAttr
     : Rock_Attr<"GemmParams", [RockTuningParamAttrInterface]> {

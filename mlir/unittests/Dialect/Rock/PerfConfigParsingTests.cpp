@@ -808,10 +808,10 @@ TEST(PerfConfigParsingTest, GemmParamsNamedSchemaIsPinned) {
 TEST(PerfConfigParsingTest, GemmParamsNamedRoundTrip) {
   PerfConfigTestEnv e;
   std::string original = gemmNamed(
-        {128, 128, 16, 1, 1, 4, 32, 1, 2, 0, 1, 1, 0, -1, 1, 0, 1, 0, 1}, 4);
+      {128, 128, 16, 1, 1, 4, 32, 1, 2, 0, 1, 1, 0, -1, 1, 0, 1, 0, 1}, 4);
   auto attr = GemmParamsAttr::get(e.str(original));
   ASSERT_TRUE(attr);
-      EXPECT_EQ(attr.getFmaWaveSplitK(), 4);
+  EXPECT_EQ(attr.getFmaWaveSplitK(), 4);
   EXPECT_EQ(attr.getMPerBlock(), 128);
   EXPECT_EQ(attr.getUseReductionLayout(), 1);
   EXPECT_EQ(attr.getUseOptimizeEpilogue(), 0);

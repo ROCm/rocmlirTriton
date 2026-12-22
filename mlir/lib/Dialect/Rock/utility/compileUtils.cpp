@@ -188,8 +188,9 @@ LogicalResult fillCompilationConfigs(Attribute perfConfig,
   auto gemm = dyn_cast<GemmParamsAttr>(perfConfig);
   int64_t split = gemm ? gemm.getFmaWaveSplitK() : 1;
   if (split < 1 || split > 32 || (split & (split - 1)) ||
-      (split > 1 && (params.getNumCTAs() != 1 || gemm.getSplitKFactor() != 1 ||
-                     params.getNumWaves() % split || gemm.getKPerBlock() % split)))
+      (split > 1 &&
+       (params.getNumCTAs() != 1 || gemm.getSplitKFactor() != 1 ||
+        params.getNumWaves() % split || gemm.getKPerBlock() % split)))
     return failure();
   tritonOpts.fmaWaveSplitK = split;
   tritonOpts.numWarps = params.getNumWaves();

@@ -1019,10 +1019,12 @@ static void createGemmTuningRangeQuick(TuningParamSet *newSpace,
   }
 
   auto module = gemmOp->getParentOfType<ModuleOp>();
-  if (!module || !module->getAttrOfType<UnitAttr>("rock.tune_fma_wave_split_k") ||
+  if (!module ||
+      !module->getAttrOfType<UnitAttr>("rock.tune_fma_wave_split_k") ||
       !info.gemmAType.isF32() || !info.gemmBType.isF32() ||
       info.hasFusedReduction || !info.siblingGemms.empty() ||
-      (info.kernelType != KernelType::Conv && info.kernelType != KernelType::Gemm))
+      (info.kernelType != KernelType::Conv &&
+       info.kernelType != KernelType::Gemm))
     return;
   using triton::amdgpu::ISAFamily;
   auto family = std::get<0>(rock::getArch(info.arch));
