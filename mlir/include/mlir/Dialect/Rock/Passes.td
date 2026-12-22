@@ -615,7 +615,8 @@ def RockTensorToTritonPtrPass
 
     Key transformations:
     1. Converts `arith.addi` on pointer tensors to `tt.addptr`
-    2. Replaces tensor arguments with `!tt.ptr<element_type>` Triton pointers
+    2. Replaces tensor arguments with `!tt.ptr<element_type>` Triton pointers;
+       `llvm.readonly` ones use the constant address space on RDNA
     3. Stores dense non-splat tensor constants in deduplicated, internal LLVM
        globals using rightmost-dimension-contiguous (row-major) flat storage,
        GPU address space 1, and 16-byte alignment
