@@ -965,8 +965,7 @@ def RockAddTritonMetadataPass
   let dependentDialects = ["rock::RockDialect", "func::FuncDialect"];
 }
 
-def RockFmaWaveSplitKPass
-    : Pass<"rock-fma-wave-split-k", "::mlir::ModuleOp"> {
+def RockFmaWaveSplitKPass : Pass<"rock-fma-wave-split-k", "::mlir::ModuleOp"> {
   let summary = "Split the K loop of an FMA tt.dot across the waves of a "
                 "workgroup";
   let description = [{
