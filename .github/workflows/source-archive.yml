@@ -10,11 +10,9 @@ name: Source Archive
 # -DFETCHCONTENT_FULLY_DISCONNECTED=ON to build fully offline.
 
 on:
-  push:
-    branches:
-      - develop
+  workflow_dispatch:
 
-# One archive per ref is enough; supersede an in-flight run on a new push.
+# One archive per ref is enough; supersede an in-flight run on a new dispatch.
 concurrency:
   group: source-archive-${{ github.ref }}
   cancel-in-progress: true
