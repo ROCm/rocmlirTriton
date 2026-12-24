@@ -4,8 +4,8 @@
 // RUN: sed s/##TOKEN_ARCH##/%arch/g %s | rocmlir-driver -kernel-pipeline migraphx,highlevel -arch %arch | rocmlir-driver -kernel-pipeline gpu -arch %arch -o /dev/null --mlir-print-ir-after=rock-tensor-to-triton-ptr 2>&1 | FileCheck %s
 
 // CHECK-LABEL: tt.func @mlir_transpose_reshape_unpack_int4
-// CHECK: tt.load {{.*}} : tensor<{{.*}}x!tt.ptr<i8>>
-// CHECK: tt.load {{.*}} : tensor<{{.*}}x!tt.ptr<f16>>
+// CHECK: tt.load {{.*}} : tensor<{{.*}}x!tt.ptr<i8{{(, "constant")?}}>>
+// CHECK: tt.load {{.*}} : tensor<{{.*}}x!tt.ptr<f16{{(, "constant")?}}>>
 // CHECK: tt.dot {{.*}} : tensor<{{.*}}xf16> * tensor<{{.*}}xf16> -> tensor<{{.*}}xf32>
 // CHECK: tt.store {{.*}} : tensor<{{.*}}x!tt.ptr<f16>>
 // CHECK: tt.return

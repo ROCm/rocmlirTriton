@@ -38,7 +38,7 @@
 
 // The bias is read once per row and broadcast back over the tile, rather than
 // read as a full 128x64 tile.
-// CHECK: %[[BIAS:.*]] = tt.load %{{.*}} : tensor<128x1x!tt.ptr<f16>, #[[NARROW:[a-z0-9]+]]>
+// CHECK: %[[BIAS:.*]] = tt.load %{{.*}} : tensor<128x1x!tt.ptr<f16, "constant">, #[[NARROW:[a-z0-9]+]]>
 // CHECK: %[[CVT:.*]] = ttg.convert_layout %[[BIAS]] : tensor<128x1xf16, #[[NARROW]]> -> tensor<128x1xf16, #[[MMA]]>
 // CHECK: %[[BCAST:.*]] = tt.broadcast %[[CVT]] : tensor<128x1xf16, #[[MMA]]> -> tensor<128x64xf16, #[[MMA]]>
 

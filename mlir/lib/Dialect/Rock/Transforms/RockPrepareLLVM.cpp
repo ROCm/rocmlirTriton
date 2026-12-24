@@ -87,7 +87,9 @@ static BlockArgument traceToArg(Value pointer, LLVM::LLVMFuncOp func,
     unsigned addrSpace = ~0;
     if (ptrType)
       addrSpace = ptrType.getAddressSpace();
-    if (arg.getOwner() == &func.front() && (addrSpace == 0 || addrSpace == 1))
+    // Generic, global, or constant (read-only arguments).
+    if (arg.getOwner() == &func.front() &&
+        (addrSpace == 0 || addrSpace == 1 || addrSpace == 4))
       res = arg;
   }
 

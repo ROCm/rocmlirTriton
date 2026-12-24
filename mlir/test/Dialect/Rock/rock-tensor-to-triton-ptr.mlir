@@ -497,7 +497,7 @@ func.func @test_dead_input_with_prefill(
 // `func.func` to `tt.func`. If `setAllArgAttrs` were ever dropped, this
 // would catch it.
 // CHECK-LABEL: tt.func @test_arg_attrs_preserved
-// CHECK-SAME: (%[[ARG0:.*]]: !tt.ptr<f16>
+// CHECK-SAME: (%[[ARG0:.*]]: !tt.ptr<f16{{(, "constant")?}}>
 // CHECK-SAME: llvm.align = 16 : i64
 // CHECK-SAME: llvm.dereferenceable = 8192 : i64
 // CHECK-SAME: llvm.noalias
@@ -713,5 +713,41 @@ func.func @test_constant_global_symbol_collision() attributes {rock.arch = "##TO
   %values = arith.constant dense<[1, 2]> : tensor<2xi32>
   %base = rock.extract_ptr %values : tensor<2xi32> -> i32
   %splat = tt.splat %base : i32 -> tensor<2xi32>
+  return
+}
+
+// -----
+
+// On RDNA a read-only argument gets the constant address space.
+// CHECK-LABEL: tt.func @test_readonly_arg_rdna
+// CHECK-SAME: (%{{.*}}: !tt.ptr<f32, "constant"> {llvm.readonly}, %{{.*}}: !tt.ptr<f32> {llvm.writeonly})
+//      CHECK:   tt.load {{.*}} : tensor<64x!tt.ptr<f32, "constant">>
+//      CHECK:   tt.store {{.*}} : tensor<64x!tt.ptr<f32>>
+func.func @test_readonly_arg_rdna(%arg0: tensor<64xf32> {llvm.readonly}, %arg1: tensor<64xf32> {llvm.writeonly}) attributes {rock.arch = "gfx1201", rock.kernel, rock.grid_size = 1 : i32, rock.block_size = 64 : i32} {
+  %cst_mask = arith.constant dense<true> : tensor<64xi1>
+  %0 = rock.extract_ptr %arg0 : tensor<64xf32> -> i32
+  %1 = rock.extract_ptr %arg1 : tensor<64xf32> -> i32
+  %s0 = tt.splat %0 : i32 -> tensor<64xi32>
+  %s1 = tt.splat %1 : i32 -> tensor<64xi32>
+  %offset = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+  %o0 = arith.addi %s0, %offset : tensor<64xi32>
+  %p0 = rock.cast_to_ptr %o0 : tensor<64xi32> -> tensor<64x!tt.ptr<f32>>
+  %p1 = rock.cast_to_ptr %s1 : tensor<64xi32> -> tensor<64x!tt.ptr<f32>>
+  %v = tt.load %p0, %cst_mask : tensor<64x!tt.ptr<f32>>
+  tt.store %p1, %v, %cst_mask : tensor<64x!tt.ptr<f32>>
+  return
+}
+
+// -----
+
+// Direct-to-LDS loads need a global pointer, so CDNA keeps one.
+// CHECK-LABEL: tt.func @test_readonly_arg_cdna
+// CHECK-SAME: (%{{.*}}: !tt.ptr<f32> {llvm.readonly})
+func.func @test_readonly_arg_cdna(%arg0: tensor<64xf32> {llvm.readonly}) attributes {rock.arch = "gfx950", rock.kernel, rock.grid_size = 1 : i32, rock.block_size = 64 : i32} {
+  %cst_mask = arith.constant dense<true> : tensor<64xi1>
+  %0 = rock.extract_ptr %arg0 : tensor<64xf32> -> i32
+  %s0 = tt.splat %0 : i32 -> tensor<64xi32>
+  %p0 = rock.cast_to_ptr %s0 : tensor<64xi32> -> tensor<64x!tt.ptr<f32>>
+  %v = tt.load %p0, %cst_mask : tensor<64x!tt.ptr<f32>>
   return
 }
