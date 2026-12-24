@@ -91,3 +91,5 @@
 
 // RUN: rocmlir-gen --arch gfx942 --num_cu 80 --num_chiplets 4 --operation attention -seq_len_q 256 -seq_len_k 512 -head_dim_qk 64 -head_dim_v 32 -t f16 -g 4 | rocmlir-gen --emit-tuning-key - | FileCheck %s  --check-prefixes=CHECK_NUMCHIPLETS
 // CHECK_NUMCHIPLETS: 80 4{{.*}}-supportsSplitK false
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f8E4M3FN_f4E2M1FN --scaledGemm -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E4M3FN -quantBlockSize 16 -m 16 -n 16 -k 256 -transB=true -out_dtype f32 | rocmlir-gen --emit-tuning-key - | FileCheck %s --check-prefixes=CHECK_SCALED_MIXED
+// CHECK_SCALED_MIXED: -t fp8_f4E2M1FN -out_datatype f32 -transA false -transB true -transO false -scaledGemm -scale_a_dtype f8E8M0FNU -scale_b_dtype f8E4M3FN -transScaleA false -transScaleB false -quantBlockSize 16

@@ -28,6 +28,21 @@ func.func @migraphx_quant_dot_scaled(%arg0: !migraphx.shaped<1x16x512xf4E2M1FN, 
   return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
 }
 
+// fp8 data with f32 scales times fp4 data with f8E4M3FN scales
+// CHECK-LABEL: func.func @migraphx_quant_dot_scaled_mixed
+// CHECK-NEXT: migraphx.quant_dot
+func.func @migraphx_quant_dot_scaled_mixed(%arg0: !migraphx.shaped<1x16x512xf8E4M3FN, 8192x512x1>, %arg1: !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1>, %arg2: !migraphx.shaped<1x16x512xf32, 8192x512x1>, %arg3: !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>) -> !migraphx.shaped<1x16x16xf32, 256x16x1>  {
+ %0 = migraphx.quant_dot
+      %arg0 scaled by %arg2,
+      %arg1 scaled by %arg3
+    : !migraphx.shaped<1x16x512xf8E4M3FN, 8192x512x1> scaled by
+      !migraphx.shaped<1x16x512xf32, 8192x512x1>,
+      !migraphx.shaped<1x512x16xf4E2M1FN, 8192x16x1> scaled by
+      !migraphx.shaped<1x512x16xf8E4M3FN, 8192x16x1>
+    -> !migraphx.shaped<1x16x16xf32, 256x16x1>
+  return %0 : !migraphx.shaped<1x16x16xf32, 256x16x1>
+}
+
 // ---- migraphx.max ----
 
 // CHECK-LABEL: func.func @migraphx_max

@@ -19,7 +19,9 @@
 #include "mlir/Dialect/Rock/IR/Rock.h"
 #include "mlir/Dialect/Rock/IR/TransformMapBuilder.h"
 #include "mlir/Dialect/Rock/Passes.h"
+#include "mlir/Dialect/Rock/utility/loweringUtils.h"
 #include "mlir/Dialect/Rock/utility/transformMapUtils.h"
+#include "mlir/Dialect/Tosa/IR/TosaOps.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -40,11 +42,8 @@ using namespace mlir::rock;
 
 namespace {
 
-// Helper to check if splitKV value is supported
-// Supported values are powers of 2: 1, 2, 4, 8, 16, 32, 64, 128, etc.
-static bool isSupportedSplitKV(int64_t splitKV) {
-  return splitKV > 0 && llvm::isPowerOf2_64(splitKV);
-}
+// isSupportedSplitKV (power of 2: 1, 2, 4, 8, ...) lives in loweringUtils.h so
+// TosaToRock applies the same rule.
 
 // Detect splitKV from Q tensor by finding the Broadcast operation
 // Q pattern: [B, H, 1, M, K] --Broadcast--> [B, H, SplitKV, M, K]
@@ -336,18 +335,125 @@ removeSplitKVWithMerge(PatternRewriter &rewriter, Location loc, Value tensor,
   return result;
 }
 
+// Removes the preSoftmax inputs that the body no longer uses, together with
+// their block arguments. Block argument 0 is the first-GEMM result and argument
+// i (i >= 1) is preSoftmaxElemWiseInputs[i - 1] (see verifyPreSecondGemmBody).
+static SmallVector<Value> pruneUnusedPreSoftmaxInputs(Region &body,
+                                                      ArrayRef<Value> inputs) {
+  SmallVector<Value> kept(inputs);
+  if (body.empty())
+    return kept;
+  Block &block = body.front();
+  for (int i = static_cast<int>(block.getNumArguments()) - 1; i >= 1; --i) {
+    if (!block.getArgument(i).use_empty())
+      continue;
+    block.eraseArgument(i);
+    kept.erase(kept.begin() + (i - 1));
+  }
+  return kept;
+}
+
+// Removes the KV-mask selects that TosaToRock marked (kKVMaskSelectAttr) from a
+// preSoftmax body, then the ops the removal left dead. Used when the split is
+// removed: the peeled lastValidKVIndex (and causal attribute) now carry the
+// mask. All IR changes go through the rewriter: the greedy driver's worklist
+// can hold the body ops, so erasing them directly leaves dangling pointers.
+static void removeTentativeKVMaskSelects(PatternRewriter &rewriter,
+                                         Region &body) {
+  if (body.empty())
+    return;
+  SmallVector<tosa::SelectOp> selects;
+  body.walk([&](tosa::SelectOp select) {
+    if (select->hasAttr(rock::kKVMaskSelectAttr))
+      selects.push_back(select);
+  });
+  for (tosa::SelectOp select : selects) {
+    rewriter.replaceAllUsesWith(select.getResult(), select.getInput3());
+    rewriter.eraseOp(select);
+  }
+  // Reverse order visits users before their producers, so one pass removes
+  // whole chains (the greater/constant operands of the removed select).
+  Block &block = body.front();
+  for (Operation &op : llvm::make_early_inc_range(llvm::reverse(block))) {
+    if (op.hasTrait<OpTrait::IsTerminator>() || !op.use_empty())
+      continue;
+    rewriter.eraseOp(&op);
+  }
+}
+
+// Drops the KV-mask marker from a preSoftmax body when the split is kept. The
+// select stays and does the masking on global positions.
+static void clearKVMaskMarks(PatternRewriter &rewriter, Region &body) {
+  body.walk([&](Operation *op) {
+    if (op->hasAttr(rock::kKVMaskSelectAttr))
+      rewriter.modifyOpInPlace(
+          op, [&] { op->removeAttr(rock::kKVMaskSelectAttr); });
+  });
+}
+
 struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
   using OpRewritePattern<AttentionOp>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(AttentionOp op,
                                 PatternRewriter &rewriter) const override {
+    if (op.getSplitKV() != 1)
+      return failure();
+
+    if (succeeded(detectAndRewrite(op, rewriter)))
+      return success();
+
+    // The split stays, so each chunk is its own sequence and the peeled
+    // lastValidKVIndex (a global position) would be compared with chunk-local
+    // indices. Drop it; the masked select in the body does the masking.
+    if (!op->hasAttr(rock::kTentativeKVPeelAttr))
+      return failure();
+    // Rebuild the op without the peeled bound (same operands otherwise), since
+    // clearing an optional operand in place is not supported here.
+    // A tentative causal mask was peeled with the KV bound, so it goes too; its
+    // select stays in the body.
+    bool tentativeCausal = op->hasAttr(rock::kTentativeCausalAttr);
+    UnitAttr causalAttr = tentativeCausal ? UnitAttr() : op.getCausalAttr();
+    IntegerAttr causalLookBackAttr =
+        tentativeCausal ? IntegerAttr() : op.getCausalLookBackAttr();
+    // The LSE result is optional: without it (no LSE, so no way to merge
+    // chunks) the new op must not have one either.
+    Type lseType = op.getLse() ? op.getLse().getType() : Type{};
+    auto newOp = rock::AttentionOp::create(
+        rewriter, op->getLoc(), op.getResult().getType(), lseType,
+        op.getQueries(), op.getKeys(), op.getValues(),
+        op.getPreSoftmaxElemWiseInputs(), /*lastValidKVIndex=*/Value(),
+        op.getPrefixOffset(), op.getNumHeadsQAttr(), op.getNumHeadsKVAttr(),
+        op.getQTransposedAttr(), op.getKTransposedAttr(),
+        op.getVTransposedAttr(), op.getOTransposedAttr(), causalAttr,
+        rewriter.getI32IntegerAttr(op.getSplitKV()),
+        op.getSlidingWindowLookBackAttr(), causalLookBackAttr,
+        op.getSoftmaxTypeAttr(), op.getParams0Attr(), op.getParams1Attr(),
+        /*preSoftmaxHasSplitKVTransforms=*/rewriter.getBoolAttr(false));
+    if (!op.getPreSoftmaxBody().empty()) {
+      rewriter.inlineRegionBefore(op.getPreSoftmaxBody(),
+                                  newOp.getPreSoftmaxBody(),
+                                  newOp.getPreSoftmaxBody().begin());
+    }
+    clearKVMaskMarks(rewriter, newOp.getPreSoftmaxBody());
+    if (auto attr = op->getAttrOfType<StringAttr>("perf_config"))
+      newOp->setAttr("perf_config", attr);
+    rewriter.replaceOp(op, newOp);
+    return success();
+  }
+
+  // Detects the KV split and rewrites the op if it is removed. Returns failure
+  // if it is not (possibly leaving unused transform ops behind, which are
+  // dead).
+  LogicalResult detectAndRewrite(AttentionOp op,
+                                 PatternRewriter &rewriter) const {
     // Only process if splitKV is currently 1 (not yet detected/set)
     if (op.getSplitKV() != 1)
       return failure();
 
-    // Flash decoding requires LSE for correctness
-    std::optional<Value> lse = op.getLse();
-    if (!lse.has_value())
+    // Flash decoding requires LSE for correctness. getLse() returns a null
+    // value when the op has no LSE result (it is not an std::optional), so test
+    // the value itself.
+    if (!op.getLse())
       return failure();
 
     // Flash decoding detection only supports non-transposed inputs
@@ -440,11 +546,21 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
     if (failed(maybeNewPrefixOffset))
       return failure();
 
+    // The split is removed, so the peeled lastValidKVIndex carries the mask:
+    // drop the select that TosaToRock kept for the split case, and the
+    // preSoftmax inputs that only that select used.
+    SmallVector<Value> preSoftmaxInputs(op.getPreSoftmaxElemWiseInputs());
+    if (op->hasAttr(rock::kTentativeKVPeelAttr)) {
+      removeTentativeKVMaskSelects(rewriter, op.getPreSoftmaxBody());
+      preSoftmaxInputs =
+          pruneUnusedPreSoftmaxInputs(op.getPreSoftmaxBody(), preSoftmaxInputs);
+    }
+
     auto newOp = rock::AttentionOp::create(
         rewriter, op->getLoc(), resultType, lseType, newQueries, newKeys,
-        newValues, op.getPreSoftmaxElemWiseInputs(),
-        maybeNewLastValidKVIndex.value(), maybeNewPrefixOffset.value(),
-        op.getNumHeadsQAttr(), op.getNumHeadsKVAttr(), op.getQTransposedAttr(),
+        newValues, preSoftmaxInputs, maybeNewLastValidKVIndex.value(),
+        maybeNewPrefixOffset.value(), op.getNumHeadsQAttr(),
+        op.getNumHeadsKVAttr(), op.getQTransposedAttr(),
         op.getKTransposedAttr(), op.getVTransposedAttr(),
         op.getOTransposedAttr(), op.getCausalAttr(),
         rewriter.getI32IntegerAttr(splitKVFromQ),
@@ -458,7 +574,6 @@ struct DetectFlashDecodingPattern : public OpRewritePattern<AttentionOp> {
                                   newOp.getPreSoftmaxBody(),
                                   newOp.getPreSoftmaxBody().begin());
     }
-
     // Copy perf_config attribute if present
     if (auto attr = op->getAttrOfType<StringAttr>("perf_config"))
       newOp->setAttr("perf_config", attr);
