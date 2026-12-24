@@ -299,15 +299,13 @@ def hip_check(call_result):
 
 def iter_device_props():
     for device in range(hip_check(hip.hipGetDeviceCount())):
-        props = hip.hipDeviceProp_t()
-        hip_check(hip.hipGetDeviceProperties(props, device))
-        yield props
+        yield hip_check(hip.hipGetDeviceProperties(device))
 
 
 def get_arch() -> str:
     agents = set()
     for props in iter_device_props():
-        agent = props.gcnArchName.decode('utf-8')
+        agent = props.gcnArchName
         agents.add(agent)
     if (len(agents) > 1):
         print(
@@ -3249,7 +3247,7 @@ def parse_data_types(data_types):
 
 def get_num_cu(chip):
     for props in iter_device_props():
-        agent = props.gcnArchName.decode('utf-8')
+        agent = props.gcnArchName
         if chip in agent:
             return int(props.multiProcessorCount)
     raise RuntimeError(f"Cannot find number of CUs for {chip}")

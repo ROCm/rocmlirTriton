@@ -30,8 +30,8 @@ void buildProject(String target, String cmakeOpts) {
     timeout(time: 60, activity: true, unit: 'MINUTES') {
         // Collapse multi-line Groovy strings into a single line for cmake.sh
         sh """
-            export CXX_COMPILER=/opt/rocm/llvm/bin/clang++
-            export C_COMPILER=/opt/rocm/llvm/bin/clang
+            export CXX_COMPILER=\$ROCM_PATH/llvm/bin/clang++
+            export C_COMPILER=\$ROCM_PATH/llvm/bin/clang
             bash cmake.sh ${cmakeOpts.replaceAll('\\s+', ' ').trim()}
         """
         dir('build') {
@@ -398,17 +398,16 @@ void buildCK(String cmakeOpts) {
 */
 
 void buildMIGraphX(String cmakeOpts) {
-    sh '[ ! -d build ] || rm -rf build'
-    cmakeBuild generator: 'Unix Makefiles',\
-        buildDir: 'build',\
-        buildType: 'Release',\
-        installation: 'InSearchPath',\
-        cmakeArgs: """-DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++
-                      -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang
-                      -DMIGRAPHX_USE_COMPOSABLEKERNEL=OFF
-                     ${cmakeOpts}
-                     """
-    sh 'cd build; make -j $(nproc)'
+    sh """
+        [ ! -d build ] || rm -rf build
+        cmake -S . -B build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=Release \\
+            -DCMAKE_CXX_COMPILER=\$ROCM_PATH/llvm/bin/clang++ \\
+            -DCMAKE_C_COMPILER=\$ROCM_PATH/llvm/bin/clang \\
+            -DMIGRAPHX_USE_COMPOSABLEKERNEL=OFF \\
+            ${cmakeOpts.replaceAll('\\s+', ' ').trim()}
+        cd build
+        make -j \$(nproc)
+    """
 }
 
 void getAndBuildMIGraphX(String cmakeOpts) {
@@ -428,19 +427,19 @@ void showEnv() {
     sh 'cat /etc/os-release'
     sh 'ulimit -a'
     // Ignore rocm-smi failures in ixt-sjc2-05
-    sh '/opt/rocm/bin/rocm-smi || true'
-    sh '/opt/rocm/bin/rocm_agent_enumerator'
+    sh 'rocm-smi || true'
+    sh 'rocm_agent_enumerator'
     sh 'id'
     sh 'printenv'
 }
 
 String dockerImage() {
     // If this is being changed please change Dockerfile.migraphx-ci's base image as well
-    return 'rocm/mlir:rocm7.2-latest'
+    return 'rocm/mlir:rocm10.2-latest'
 }
 
 String dockerImageCIMIGraphX() {
-    return 'rocm/mlir-migraphx-ci:rocm7.2-latest'
+    return 'rocm/mlir-migraphx-ci:rocm10.2-latest'
 }
 
 def retryDockerOperation(String description, Closure operation) {
@@ -1272,7 +1271,6 @@ pipeline {
                                             img.inside(args) {
                                                 withEnv([
                                                     "HOME=${env.WORKSPACE}",
-                                                    "PATH=/opt/rocm/llvm/bin:${env.PATH}"
                                                 ]) {
                                                     stage('Configure and build rocmlirTriton') {
                                                         timeout(time: 60, activity: true, unit: 'MINUTES') {
@@ -1553,7 +1551,6 @@ pipeline {
                                                 // The only way the env variables worked with all other changes
                                                 withEnv([
                                                     "HOME=${env.WORKSPACE}",
-                                                    "PATH=/opt/rocm/llvm/bin:${env.PATH}"
                                                 ]) {   
                                                     if (CHIP == "gfx90a") {
                                                         stage("Set System Property on Lockhart nodes") {
@@ -1774,7 +1771,6 @@ PY
                                                 // The only way the env variables worked with all other changes
                                                 withEnv([
                                                     "HOME=${env.WORKSPACE}",
-                                                    "PATH=/opt/rocm/llvm/bin:${env.PATH}"
                                                 ]) {   
                                                     stage("Copy tuning database") {
                                                         echo "chip is ${CHIP}"
@@ -2004,8 +2000,8 @@ PY
                                                         showEnv()
                                                         // Build and install current checkout of rocmlirTriton as MIGraphX dependency.
                                                         sh '''
-                                                            export CXX_COMPILER=/opt/rocm/llvm/bin/clang++
-                                                            export C_COMPILER=/opt/rocm/llvm/bin/clang
+                                                            export CXX_COMPILER=\$ROCM_PATH/llvm/bin/clang++
+                                                            export C_COMPILER=\$ROCM_PATH/llvm/bin/clang
                                                             bash cmake.sh
                                                             cd build && ninja librockCompiler
                                                         '''
@@ -2017,8 +2013,7 @@ PY
                                                         sh 'rm -rf MIGraphX'
                                                         dir('MIGraphX') {
                                                             getAndBuildMIGraphX("""
-                                                                            -DCMAKE_PREFIX_PATH='${WORKSPACE}/MIGraphXDeps;/MIGraphXDeps;/opt/rocm'
-                                                                            -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++
+                                                                            -DCMAKE_PREFIX_PATH='${WORKSPACE}/MIGraphXDeps;/MIGraphXDeps;\$ROCM_PATH'
                                                                             -DGPU_TARGETS="${gpu_arch}"
                                                                             """)
                                                         }
@@ -2122,7 +2117,6 @@ PY
                                                     // The only way the env variables worked with all other changes
                                                     withEnv([
                                                         "HOME=${env.WORKSPACE}",
-                                                        "PATH=/opt/rocm/llvm/bin:${env.PATH}",
                                                         "PYTHONPATH=${env.WORKSPACE}/MIGraphX/build/lib:${env.PYTHONPATH}",
                                                         // %m keeps each instrumented binary's profiles separate (threads and
                                                         // dynamic libraries). Unlike rocMLIR we omit %p (the pid): appending it
@@ -2133,8 +2127,8 @@ PY
                                                         // footprint small; the pool (rather than a bare %m) avoids serializing
                                                         // 128 lit workers on a single file lock. Merged counters are equivalent.
                                                         "LLVM_PROFILE_FILE=${env.WORKSPACE}/build/%8m.profraw",
-                                                        "LLVM_PROFDATA=/opt/rocm/llvm/bin/llvm-profdata",
-                                                        "LLVM_COV=/opt/rocm/llvm/bin/llvm-cov"
+                                                        "LLVM_PROFDATA=\$ROCM_PATH/llvm/bin/llvm-profdata",
+                                                        "LLVM_COV=\$ROCM_PATH/llvm/bin/llvm-cov"
                                                     ]) {   
                                                         stage ("body") {
                                                             echo "Container environment:"
