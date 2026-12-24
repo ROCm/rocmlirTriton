@@ -310,30 +310,45 @@ static bool ldsUsageFitsForModule(MlirModule module) {
   return !clonedMod->hasAttr(mlir::rock::NotApplicableAttr::getMnemonic());
 }
 
-MLIR_CAPI_EXPORTED bool mlirMIGraphXLDSUsageFitsArch(int64_t gemmO,
-                                                     const char *arch,
-                                                     MlirType elementType,
-                                                     MlirModule module) {
-  // When a module is provided, its lowering is the authoritative answer and
-  // supersedes the problem-size estimate below.
-  if (!mlirModuleIsNull(module))
-    return ldsUsageFitsForModule(module);
+static constexpr int32_t kDefaultLDSCarveout = -1;
 
-  if (!arch) {
-    llvm::errs() << "arch must not be null when checking LDS usage\n";
-    return false;
-  }
+static bool isValidLDSCarveout(int64_t ldsCarveout) {
+  return ldsCarveout == kDefaultLDSCarveout ||
+         (ldsCarveout >= 0 && ldsCarveout <= 100);
+}
 
-  llvm::StringRef archStr(arch);
+// Whether `arch` names a supported gfx architecture. Reports on stderr when it
+// does not, using `what` to say what the caller was trying to do.
+static bool isSupportedArch(llvm::StringRef archStr, llvm::StringRef what) {
   mlir::RocmDeviceName devName;
   auto [chip, _] = mlir::rock::parseArchString(archStr);
   if (archStr.empty() || mlir::failed(devName.parse(archStr)) ||
       mlir::triton::amdgpu::TargetFeatures(chip).getISAFamily() ==
           mlir::triton::amdgpu::ISAFamily::Unknown) {
-    llvm::errs() << "could not estimate LDS usage: invalid architecture '"
+    llvm::errs() << "could not " << what << ": invalid architecture '"
                  << archStr << "'\n";
     return false;
   }
+  return true;
+}
+
+// Problem-size LDS estimate checked against the budget for `ldsCarveout`.
+static bool ldsEstimateFitsArch(int64_t gemmO, const char *arch,
+                                int64_t ldsCarveout, MlirType elementType) {
+  if (!arch) {
+    llvm::errs() << "arch must not be null when checking LDS usage\n";
+    return false;
+  }
+  if (!isValidLDSCarveout(ldsCarveout)) {
+    llvm::errs() << "could not estimate LDS usage: lds carveout " << ldsCarveout
+                 << " must be " << kDefaultLDSCarveout
+                 << " (driver default) or a percentage in [0, 100]\n";
+    return false;
+  }
+
+  llvm::StringRef archStr(arch);
+  if (!isSupportedArch(archStr, "estimate LDS usage"))
+    return false;
 
   mlir::Type elemType = unwrap(elementType);
   if (!elemType) {
@@ -351,8 +366,45 @@ MLIR_CAPI_EXPORTED bool mlirMIGraphXLDSUsageFitsArch(int64_t gemmO,
     return false;
   }
 
-  // The estimate fits when it is within the arch's shared-memory capacity.
+  // Architectures in this tree have a fixed shared-memory capacity.
   return ldsBytes.value() <= mlir::rock::getLDSSize(archStr);
+}
+
+MLIR_CAPI_EXPORTED bool mlirMIGraphXLDSUsageFitsArch(int64_t gemmO,
+                                                     const char *arch,
+                                                     MlirType elementType,
+                                                     MlirModule module) {
+  // When a module is provided, its lowering is the authoritative answer and
+  // supersedes the problem-size estimate below.
+  if (!mlirModuleIsNull(module))
+    return ldsUsageFitsForModule(module);
+
+  return ldsEstimateFitsArch(gemmO, arch, kDefaultLDSCarveout, elementType);
+}
+
+MLIR_CAPI_EXPORTED bool
+mlirMIGraphXLDSUsageFitsArchWithCarveout(int64_t gemmO, const char *arch,
+                                         int32_t ldsCarveout,
+                                         MlirType elementType) {
+  return ldsEstimateFitsArch(gemmO, arch, ldsCarveout, elementType);
+}
+
+MLIR_CAPI_EXPORTED int64_t mlirMIGraphXGetLDSSize(const char *arch,
+                                                  int32_t ldsCarveout) {
+  if (!arch) {
+    llvm::errs() << "arch must not be null when querying the LDS size\n";
+    return -1;
+  }
+  if (!isValidLDSCarveout(ldsCarveout)) {
+    llvm::errs() << "could not query the LDS size: lds carveout " << ldsCarveout
+                 << " must be " << kDefaultLDSCarveout
+                 << " (driver default) or a percentage in [0, 100]\n";
+    return -1;
+  }
+  llvm::StringRef archStr(arch);
+  if (!isSupportedArch(archStr, "query the LDS size"))
+    return -1;
+  return mlir::rock::getLDSSize(archStr);
 }
 
 // pipelines
@@ -433,4 +485,27 @@ mlirMIGraphXAddBackendPipeline(MlirPassManager pm,
   mlir::rock::buildTritonPipeline(*passMan, tritonOpts);
   mlir::rock::buildBackendPipeline(*passMan, backendOpts);
   return true;
+}
+
+MLIR_CAPI_EXPORTED
+void mlirMIGraphXAddHighLevelPipelineWithConvolve(
+    MlirPassManager pm, const MlirMIGraphXConvolveOptions *convolve) {
+  // Convolve options are accepted for compatibility and leave the pipeline
+  // unchanged in this tree.
+  (void)convolve;
+  mlirMIGraphXAddHighLevelPipeline(pm);
+}
+
+MLIR_CAPI_EXPORTED bool mlirMIGraphXAddBackendPipelineWithConvolve(
+    MlirPassManager pm, const MlirMIGraphXBackendOptions *opts,
+    const MlirMIGraphXConvolveOptions *convolve) {
+  (void)convolve;
+  return mlirMIGraphXAddBackendPipeline(pm, opts);
+}
+
+MLIR_CAPI_EXPORTED MlirMIGraphXConvolveKind
+mlirMIGraphXGetConvolveKind(MlirModule module, int numCTAs) {
+  (void)module;
+  (void)numCTAs;
+  return MlirMIGraphXConvolveNone;
 }
