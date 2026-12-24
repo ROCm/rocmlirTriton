@@ -85,6 +85,12 @@ private:
 
   /// Lanes per wave, from the `arch` option or from the kernel's `rock.arch`.
   int64_t waveSize = 0;
+  /// Last-level cache bytes for the same arch, which decides whether a 2-D
+  /// map is big enough for the grouped grid walk to pay.
+  int64_t lastLevelCacheSize = 0;
+  /// DRAM channel-interleave window in bytes for the same arch, which sets the
+  /// stride-conflict threshold and target contiguous run length.
+  int64_t dramInterleaveBytes = 0;
 };
 
 /// Names `d0 .. d(rank-1)`, kept alive by the caller for the builders that
@@ -276,9 +282,34 @@ static Value viewAsRows(OpBuilder &b, Location loc, Value flat, int64_t numCols,
 /// The view from a workgroup's tile coordinates to the padded rows of a map
 /// kernel tiled in 2-D. The grid covers both axes, so the workgroup id splits
 /// into a block of rows and a block of columns.
+///
+/// With `group > 1` consecutive workgroups walk `group` row blocks of one
+/// column block before the next column block, rather than along a row of
+/// blocks, so the tiles in flight read longer runs of the transposed input.
 static ArrayAttr buildGridTileView(OpBuilder &b, Location loc,
                                    int64_t rowBlocks, int64_t colBlocks,
-                                   int64_t rowsPerBlock, int64_t colsPerBlock) {
+                                   int64_t rowsPerBlock, int64_t colsPerBlock,
+                                   int64_t group) {
+  if (group > 1) {
+    assert(rowBlocks % group == 0 && "a group must tile the row blocks");
+    int64_t numGroups = rowBlocks / group;
+    TopDownTMBuilder split(b, {"bid", "row_iter", "col_iter"},
+                           {rowBlocks * colBlocks, rowsPerBlock, colsPerBlock},
+                           loc);
+    split.merge({"group", "col_block", "row_in_group"}, {0, 1, 2}, "bid",
+                {numGroups, colBlocks, group});
+    split.passThrough({"row_iter", "col_iter"}, {3, 4},
+                      {"row_iter", "col_iter"});
+    TransformMapAttr splitAttr = split.get();
+
+    TopDownTMBuilder join = TopDownTMBuilder::below(split, splitAttr);
+    join.unmerge("row", 0, {"group", "row_in_group", "row_iter"},
+                 {numGroups, group, rowsPerBlock});
+    join.unmerge("col", 1, {"col_block", "col_iter"},
+                 {colBlocks, colsPerBlock});
+    return b.getArrayAttr({splitAttr, join.get()});
+  }
+
   TopDownTMBuilder split(b, {"bid", "row_iter", "col_iter"},
                          {rowBlocks * colBlocks, rowsPerBlock, colsPerBlock},
                          loc);
@@ -604,8 +635,17 @@ static rock::CacheModifier mapLoadCacheModifier(Value flat, int64_t tileSize) {
 /// For an input whose contiguous run is shorter than the flat tile, the row
 /// length is the step of the flat index that moves its buffer offset on by
 /// one run. Inputs that disagree are settled by the bytes they read.
-static int64_t chooseMapRowLength(ArrayRef<Value> flatLeaves,
-                                  int64_t numElements, int64_t flatTileSize) {
+struct MapRowLayout {
+  int64_t rowLength = 0;
+  /// Byte stride between adjacent columns of the winning transposed input.
+  int64_t transposedStrideBytes = 0;
+  /// Contiguous bytes read per output row from the winning transposed input.
+  int64_t transposedRunBytes = 0;
+};
+
+static MapRowLayout chooseMapRowLength(ArrayRef<Value> flatLeaves,
+                                       int64_t numElements,
+                                       int64_t flatTileSize) {
   // A row length has to divide the result.
   SmallVector<int64_t> divisors;
   for (int64_t d = 2; d * d <= numElements; ++d) {
@@ -618,7 +658,12 @@ static int64_t chooseMapRowLength(ArrayRef<Value> flatLeaves,
   llvm::sort(divisors);
 
   MLIRContext *ctx = flatLeaves.front().getContext();
-  llvm::SmallMapVector<int64_t, int64_t, 2> bytesByRowLength;
+  struct LayoutStats {
+    int64_t bytes = 0;
+    int64_t transposedStrideBytes = 0;
+    int64_t transposedRunBytes = 0;
+  };
+  llvm::SmallMapVector<int64_t, LayoutStats, 2> statsByRowLength;
   for (Value flat : flatLeaves) {
     // An input of a smaller output is read by the first blocks only.
     if (cast<RankedTensorType>(flat.getType()).getDimSize(0) != numElements)
@@ -644,6 +689,7 @@ static int64_t chooseMapRowLength(ArrayRef<Value> flatLeaves,
     std::optional<int64_t> first = offsetAt(0);
     if (!first)
       continue;
+    std::optional<int64_t> colStep = offsetAt(*run);
     for (int64_t rowLength : divisors) {
       if (rowLength <= *run || rowLength % *run != 0)
         continue;
@@ -651,18 +697,26 @@ static int64_t chooseMapRowLength(ArrayRef<Value> flatLeaves,
       if (!next || *next - *first != *run)
         continue;
       auto argType = cast<RankedTensorType>(underlying.getType());
-      bytesByRowLength[rowLength] +=
-          argType.getNumElements() *
-          llvm::divideCeil(argType.getElementTypeBitWidth(), 8);
+      int64_t argElemBytes = std::max<int64_t>(
+          1, llvm::divideCeil(argType.getElementTypeBitWidth(), 8));
+      LayoutStats &st = statsByRowLength[rowLength];
+      st.bytes += argType.getNumElements() * argElemBytes;
+      if (colStep && st.transposedStrideBytes == 0) {
+        st.transposedStrideBytes = std::abs(*colStep - *first) * argElemBytes;
+        st.transposedRunBytes = (*run) * argElemBytes;
+      }
       break;
     }
   }
 
-  int64_t best = 0, bestBytes = 0;
-  for (auto [rowLength, bytes] : bytesByRowLength) {
-    if (bytes > bestBytes) {
-      best = rowLength;
-      bestBytes = bytes;
+  MapRowLayout best;
+  int64_t bestBytes = 0;
+  for (auto [rowLength, st] : statsByRowLength) {
+    if (st.bytes > bestBytes) {
+      best.rowLength = rowLength;
+      best.transposedStrideBytes = st.transposedStrideBytes;
+      best.transposedRunBytes = st.transposedRunBytes;
+      bestBytes = st.bytes;
     }
   }
   return best;
@@ -738,6 +792,17 @@ FailureOr<NonGemmParamsAttr> RockLowerNonGemmToBlockwisePass::resolveParams(
     return errorOp->emitError("rock.nongemm_params has colsPerBlock ")
            << params.getColsPerBlock() << ", wider than the " << maxCols
            << "-element limit on what one workgroup holds in registers";
+  // Groups reorder the 2-D grid of a map; a reduction or a flat map has a
+  // grid with nothing to group.
+  int64_t group = params.getGridGroupSize();
+  if (group > 1 && (hasReduce || numRows == 1))
+    return errorOp->emitError("rock.nongemm_params has gridGroupSize ")
+           << group << ", but only a map tiled in 2-D walks its grid in groups";
+  int64_t rowBlocks = llvm::divideCeil(numRows, params.getRowsPerBlock());
+  if (group > 1 && rowBlocks % group != 0)
+    return errorOp->emitError("rock.nongemm_params has gridGroupSize ")
+           << group << ", which does not divide the " << rowBlocks
+           << " row blocks of the grid";
   return params;
 }
 
@@ -990,11 +1055,11 @@ RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
   // A schedule pinned to one row asks for the flat tile, and gets it.
   auto pinned = func->getAttrOfType<NonGemmParamsAttr>(
       rock::NonGemmParamsAttr::getFuncAttrName());
-  int64_t rowLength =
+  MapRowLayout rowLayout =
       pinned && pinned.getRowsPerBlock() == 1
-          ? 0
+          ? MapRowLayout{}
           : chooseMapRowLength(flatLeaves, numElements, flatTileSize);
-  int64_t numCols = rowLength ? rowLength : numElements;
+  int64_t numCols = rowLayout.rowLength ? rowLayout.rowLength : numElements;
   int64_t numRows = numElements / numCols;
   FailureOr<NonGemmParamsAttr> maybeParams = resolveParams(
       func, storeOp, /*hasReduce=*/false, elemType, numRows, numCols);
@@ -1018,8 +1083,38 @@ RockLowerNonGemmToBlockwisePass::lowerMap(func::FuncOp func,
   if (tiledByRows) {
     tileShape = {rowsPerBlock, colsPerBlock};
     paddedShape = {rowBlocks * rowsPerBlock, colBlocks * colsPerBlock};
+    int64_t group = maybeParams->getGridGroupSize();
+    if (group == 0) {
+      int64_t footprintBytes = 0;
+      auto addBytes = [&](Value v) {
+        auto type = cast<RankedTensorType>(v.getType());
+        footprintBytes += llvm::divideCeil(
+            type.getNumElements() * type.getElementTypeBitWidth(), 8);
+      };
+      llvm::for_each(leaves, addBytes);
+      llvm::for_each(roots, addBytes);
+      int64_t elemBytes =
+          std::max<int64_t>(1, elemType.getIntOrFloatBitWidth() / 8);
+      int64_t outputStrideBytes = numCols * elemBytes;
+      int64_t transposedRunBytes = rowLayout.transposedRunBytes
+                                       ? rowLayout.transposedRunBytes
+                                       : elemBytes;
+      group = chooseGridGroupSize(rowBlocks, rowsPerBlock, transposedRunBytes,
+                                  rowLayout.transposedStrideBytes,
+                                  outputStrideBytes, footprintBytes,
+                                  lastLevelCacheSize, dramInterleaveBytes);
+      // Record a group the lowering picked, as it does the tile, so the IR
+      // shows the schedule that runs. A pinned 0 asked for the choice and is
+      // left as written.
+      if (!pinned && group > 1)
+        func->setAttr(
+            rock::NonGemmParamsAttr::getFuncAttrName(),
+            NonGemmParamsAttr::get(func.getContext(), rowsPerBlock,
+                                   colsPerBlock, maybeParams->getNumWaves(),
+                                   maybeParams->getNumStages(), group));
+    }
     tileView = buildGridTileView(b, loc, rowBlocks, colBlocks, rowsPerBlock,
-                                 colsPerBlock);
+                                 colsPerBlock, group);
   } else {
     tileView = buildFlatTileView(b, loc, gridSize, colsPerBlock);
   }
@@ -1106,6 +1201,8 @@ void RockLowerNonGemmToBlockwisePass::runOnOperation() {
     return signalPassFailure();
   }
   waveSize = rock::getWaveSize(archName);
+  lastLevelCacheSize = rock::getLastLevelCacheSize(archName);
+  dramInterleaveBytes = rock::getDramInterleaveBytes(archName);
 
   LogicalResult result =
       reduceOps.empty() ? lowerMap(func, stores)

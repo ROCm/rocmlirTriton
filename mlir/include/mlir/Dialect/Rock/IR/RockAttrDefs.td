@@ -708,10 +708,20 @@ def Rock_NonGemmParams : Rock_Attr<"NonGemmParams"> {
     and is left unset by this pipeline: threads per block is
     `waveSize(arch) * numWaves`, while elements per block is
     `rowsPerBlock * colsPerBlock`.
+
+    `gridGroupSize` only applies to a map tiled in 2-D. It is the number of
+    row blocks consecutive workgroups walk down one column block before
+    moving to the next, the nongemm counterpart of the GEMM perf config's
+    field of the same name. A group stacks the tiles that read neighbouring
+    runs of the transposed input, so those runs are fetched together. `0`
+    leaves the choice to the lowering, which groups only kernels whose
+    buffers outgrow the last-level cache; `1` keeps the plain row-major walk.
+    A value above 1 must divide the number of row blocks.
   }];
   let parameters = (ins "int64_t":$rowsPerBlock, "int64_t":$colsPerBlock,
       DefaultValuedParameter<"int64_t", "4">:$numWaves,
-      DefaultValuedParameter<"int64_t", "2">:$numStages);
+      DefaultValuedParameter<"int64_t", "2">:$numStages,
+      DefaultValuedParameter<"int64_t", "0">:$gridGroupSize);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
   // The mnemonic is the `#rock.nongemm_params<...>` spelling of the value.

@@ -2033,7 +2033,8 @@ LogicalResult TransformsToPtrOp::inferReturnTypes(
 LogicalResult
 NonGemmParamsAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                           int64_t rowsPerBlock, int64_t colsPerBlock,
-                          int64_t numWaves, int64_t numStages) {
+                          int64_t numWaves, int64_t numStages,
+                          int64_t gridGroupSize) {
   if (rowsPerBlock <= 0 || colsPerBlock <= 0 || numWaves <= 0)
     return emitError() << "rowsPerBlock, colsPerBlock and numWaves must be "
                           "positive, got "
@@ -2050,6 +2051,9 @@ NonGemmParamsAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
     return emitError() << "numWaves must be a power of two, got " << numWaves;
   if (numStages < 1)
     return emitError() << "numStages must be at least 1, got " << numStages;
+  if (gridGroupSize < 0)
+    return emitError() << "gridGroupSize must not be negative, got "
+                       << gridGroupSize;
   return success();
 }
 

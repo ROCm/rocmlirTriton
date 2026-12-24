@@ -629,6 +629,47 @@ int64_t mlir::rock::getLastLevelCacheSize(StringRef arch) {
   llvm_unreachable("unhandled ISAFamily in getLastLevelCacheSize");
 }
 
+int64_t mlir::rock::getDramInterleaveBytes(StringRef arch) {
+  auto [isaFamily, chip] = getArch(arch);
+
+  constexpr int64_t kKiB = 1024;
+
+  // Derived from each chip's memory bus width assuming the standard 256 B
+  // channel interleave: 128-bit parts (8 sub-channels) span 2 KiB, while
+  // 256-bit+ discrete parts and gfx1151 (16+ sub-channels) span 4 KiB.
+  // Directly calibrated on gfx1151 (512-bit LPDDR5X): 4 KiB saturates DRAM
+  // bandwidth on power-of-2 strides, and half the window (2 KiB) is both the
+  // conflict threshold and the balanced run target when both strides conflict.
+  int64_t perChipSize =
+      llvm::StringSwitch<int64_t>(chip)
+          // 128-bit RDNA3 / RDNA3.5 / RDNA4 parts (8 sub-channels * 256 B).
+          .Cases({"gfx1102", "gfx1103", "gfx1150", "gfx1152", "gfx1153",
+                  "gfx1200"},
+                 2 * kKiB)
+          // 256-bit+ RDNA3 / RDNA3.5 / RDNA4 parts (16+ sub-channels * 256 B).
+          .Cases({"gfx1100", "gfx1101", "gfx1151", "gfx1201"}, 4 * kKiB)
+          .Default(0);
+  if (perChipSize != 0)
+    return perChipSize;
+
+  switch (isaFamily) {
+  case ISAFamily::RDNA4m:
+    return 2 * kKiB;
+  case ISAFamily::CDNA2:
+  case ISAFamily::CDNA3:
+  case ISAFamily::CDNA4:
+  case ISAFamily::CDNA5:
+  case ISAFamily::RDNA3:
+  case ISAFamily::RDNA4:
+  case ISAFamily::GFX1310:
+  case ISAFamily::Unknown:
+    // HBM parts have 16 pseudo-channels per stack/XCD (16 * 256 B = 4 KiB);
+    // discrete RDNA3/4 families default to 4 KiB.
+    return 4 * kKiB;
+  }
+  llvm_unreachable("unhandled ISAFamily in getDramInterleaveBytes");
+}
+
 int64_t mlir::rock::getMaxWavesPerEU(StringRef arch) {
   auto [isaFamily, _] = getArch(arch);
 
