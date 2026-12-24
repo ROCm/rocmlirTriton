@@ -234,6 +234,18 @@ def RockTuningParamAttrInterface : AttrInterface<"RockTuningParamAttrInterface">
                      /*args=*/(ins),
                      /*methodBody=*/"",
                      /*defaultImplementation=*/"">,
+                 InterfaceMethod<
+                     /*desc=*/[{
+          Wavefront execution mode on architectures that can choose between
+          WGP and CU mode (see `rock::supportsWgpMode`). `-1` keeps the
+          compiler default (WGP mode), `0` forces WGP mode, and `1` forces CU
+          mode. Ignored on architectures that cannot choose.
+        }],
+                     /*retType=*/"int64_t",
+                     /*methodName=*/"getUseCuMode",
+                     /*args=*/(ins),
+                     /*methodBody=*/"",
+                     /*defaultImplementation=*/"">,
   ];
 }
 

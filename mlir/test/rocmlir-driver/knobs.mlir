@@ -340,3 +340,42 @@
 
 // BAD_USEREDUCTIONLAYOUT_TWO: LLVM ERROR: invalid `--pass-pipeline=triton{useReductionLayout=2}`
 // BAD_USEREDUCTIONLAYOUT_TWO-SAME: expected -1 (arch default), 0 (off), or 1 (on)
+
+//===----------------------------------------------------------------------===//
+// useCuMode
+//===----------------------------------------------------------------------===//
+
+// The knob is only honored on architectures that support both WGP and CU
+// wavefront execution modes (LLVM `supports-wgp`; see rock::supportsWgpMode).
+// The resolved value reaches the Triton lowering as `cu-mode`.
+
+// gfx1151 default: WGP mode (compiler default).
+// RUN: rocmlir-gen --arch gfx1151 --operation gemm -t f16 -p --perf_config=gemm:mPerBlock=64,nPerBlock=64,kPerBlock=32,kpack=1,numCTAs=1,numWaves=4,matrixInstrNonkdim=0,splitKFactor=1,numStages=1,wavesPerEU=0,gridGroupSize=0 \
+// RUN:   | rocmlir-driver --kernel-pipeline=gpu,triton --dump-pipelines -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CUMODE_GFX1151_DEFAULT
+
+// gfx1151 with useCuMode=1: CU mode.
+// RUN: rocmlir-gen --arch gfx1151 --operation gemm -t f16 -p --perf_config=gemm:mPerBlock=64,nPerBlock=64,kPerBlock=32,kpack=1,numCTAs=1,numWaves=4,matrixInstrNonkdim=0,splitKFactor=1,numStages=1,wavesPerEU=0,gridGroupSize=0,useCuMode=1 \
+// RUN:   | rocmlir-driver --kernel-pipeline=gpu,triton --dump-pipelines -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CUMODE_GFX1151_ON
+
+// gfx942 (no WGP mode): the knob is ignored.
+// RUN: rocmlir-gen --arch gfx942 --operation gemm -t f16 -p --perf_config=gemm:mPerBlock=64,nPerBlock=64,kPerBlock=32,kpack=1,numCTAs=1,numWaves=4,matrixInstrNonkdim=0,splitKFactor=1,numStages=1,wavesPerEU=0,gridGroupSize=0,useCuMode=1 \
+// RUN:   | rocmlir-driver --kernel-pipeline=gpu,triton --dump-pipelines -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CUMODE_GFX942_IGNORED
+
+// gfx1250 is CU-only (no `supports-wgp`): the knob is ignored.
+// RUN: rocmlir-gen --arch gfx1250 --operation gemm -t f16 -p --perf_config=gemm:mPerBlock=64,nPerBlock=64,kPerBlock=32,kpack=1,numCTAs=1,numWaves=4,matrixInstrNonkdim=0,splitKFactor=1,numStages=1,wavesPerEU=0,gridGroupSize=0,useCuMode=1 \
+// RUN:   | rocmlir-driver --kernel-pipeline=gpu,triton --dump-pipelines -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CUMODE_GFX1250_IGNORED
+
+// Out-of-range values are rejected like the other tri-state knobs.
+// RUN: rocmlir-gen --arch gfx1151 --operation gemm -t f16 -p --perf_config=gemm:mPerBlock=64,nPerBlock=64,kPerBlock=32,kpack=1,numCTAs=1,numWaves=4,matrixInstrNonkdim=0,splitKFactor=1,numStages=1,wavesPerEU=0,gridGroupSize=0,useCuMode=2 \
+// RUN:   | not rocmlir-driver --kernel-pipeline=gpu,triton -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CUMODE_BAD
+
+// CUMODE_GFX1151_DEFAULT: convert-triton-amdgpu-to-llvm{cu-mode=false
+// CUMODE_GFX1151_ON: convert-triton-amdgpu-to-llvm{cu-mode=true
+// CUMODE_GFX942_IGNORED: convert-triton-amdgpu-to-llvm{cu-mode=false
+// CUMODE_GFX1250_IGNORED: convert-triton-amdgpu-to-llvm{cu-mode=false
+// CUMODE_BAD: field `useCuMode` = 2; expected -1 (arch default), 0 (off), or 1 (on)

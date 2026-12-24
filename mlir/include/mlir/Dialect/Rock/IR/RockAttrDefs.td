@@ -318,7 +318,8 @@ defvar kRockCommonPerfConfigFields =
      RockPerfConfigField<"useBufferAtomics", kRockKnobDefault>,
      RockPerfConfigField<"useReductionLayout", kRockKnobDefault>,
      RockPerfConfigField<"useOptimizeEpilogue", kRockKnobDefault>,
-     RockPerfConfigField<"useBf16x3ForF32", kRockKnobDefault>];
+     RockPerfConfigField<"useBf16x3ForF32", kRockKnobDefault>,
+     RockPerfConfigField<"useCuMode", kRockKnobDefault>];
 
 // Derives the whole named-perfConfig surface of a tuning-param attribute from a
 // single field list: the `getPerfConfigStr()` emitter, the key/default schema
@@ -429,7 +430,8 @@ defvar kRockGemmParams = (ins "int64_t":$mPerBlock, "int64_t":$nPerBlock,
     RockKnobParameter:$useAsyncCopy, RockKnobParameter:$useBlockPingpong,
     RockKnobParameter:$useInThreadTranspose, RockKnobParameter:$useBufferOps,
     RockKnobParameter:$useBufferAtomics, RockKnobParameter:$useReductionLayout,
-    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32);
+    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32,
+    RockKnobParameter:$useCuMode);
 
 def Rock_GemmParamsSchema
     : Rock_PerfConfigSchema<"gemm", kRockGemmParams,
@@ -478,6 +480,15 @@ def Rock_GemmParamsAttr
       on dots whose operands are not both f32. Being a precision relaxation, the
       decomposition additionally requires fast math: `-disable-fast-math` pins
       the IEEE path even at `1`.
+    - useCuMode: Selects the wavefront execution mode of the kernel on
+      architectures that can run in either (those with LLVM's `supports-wgp`
+      feature: gfx10, gfx11, gfx12, gfx13; see `rock::supportsWgpMode`). `-1`
+      keeps the compiler default, WGP mode; `0` forces WGP mode; `1` forces CU
+      mode, where all waves of a workgroup run on one CU and share one L0 cache.
+      CU mode sets the kernel descriptor's `workgroup_processor_mode` bit to 0
+      and lets Triton use its cheaper LDS-only barrier. It is ignored on
+      architectures that cannot choose. Large workgroups can lose in CU mode,
+      so this is tuned per problem, not defaulted.
 
     NOTE: The following fields are serialized into the perfConfig but they are
     not actually tuned. Instead, they are always set to `0` (use the backend heuristic)
@@ -493,6 +504,10 @@ def Rock_GemmParamsAttr
     - `useReductionLayout`               (set to -1)
     - `useOptimizeEpilogue`              (set to -1)
     - `useBf16x3ForF32`                  (set to -1)
+
+    `useCuMode` is the exception: the full and exhaustive tuning spaces search
+    it (the quick space replays generated tables), but only on architectures
+    where `rock::supportsWgpMode` holds.
   }];
 
   let parameters = kRockGemmParams;
@@ -517,7 +532,8 @@ defvar kRockGemmGemmParams = (ins "int64_t":$mPerBlockG0,
     RockKnobParameter:$useAsyncCopy, RockKnobParameter:$useBlockPingpong,
     RockKnobParameter:$useInThreadTranspose, RockKnobParameter:$useBufferOps,
     RockKnobParameter:$useBufferAtomics, RockKnobParameter:$useReductionLayout,
-    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32);
+    RockKnobParameter:$useOptimizeEpilogue, RockKnobParameter:$useBf16x3ForF32,
+    RockKnobParameter:$useCuMode);
 
 // `nPerBlockG1` defaults to 0 ("untiled"), matching how pre-v6 positional
 // configs, which have no such field, decode.
@@ -576,6 +592,15 @@ def Rock_GemmGemmParamsAttr
       both GEMMs and has no effect on dots whose operands are not both f32.
       Being a precision relaxation, the decomposition additionally requires fast
       math: `-disable-fast-math` pins the IEEE path even at `1`.
+    - useCuMode: Selects the wavefront execution mode of the kernel on
+      architectures that can run in either (those with LLVM's `supports-wgp`
+      feature: gfx10, gfx11, gfx12, gfx13; see `rock::supportsWgpMode`). `-1`
+      keeps the compiler default, WGP mode; `0` forces WGP mode; `1` forces CU
+      mode, where all waves of a workgroup run on one CU and share one L0 cache.
+      CU mode sets the kernel descriptor's `workgroup_processor_mode` bit to 0
+      and lets Triton use its cheaper LDS-only barrier. It is ignored on
+      architectures that cannot choose. Large workgroups can lose in CU mode,
+      so this is tuned per problem, not defaulted.
 
     NOTE: The following fields are serialized into the perfConfig but they are
     not actually tuned. Instead, they are always set to `0` (use the backend heuristic)
@@ -591,6 +616,10 @@ def Rock_GemmGemmParamsAttr
     - `useReductionLayout`               (set to -1)
     - `useOptimizeEpilogue`              (set to -1)
     - `useBf16x3ForF32`                  (set to -1)
+
+    `useCuMode` is the exception: the full and exhaustive tuning spaces search
+    it (the quick space replays generated tables), but only on architectures
+    where `rock::supportsWgpMode` holds.
   }];
 
   let parameters = kRockGemmGemmParams;

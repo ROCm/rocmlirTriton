@@ -713,6 +713,24 @@ getRangeGemmGemm(RockGemmGemmWrapperInterface gemmGemmOp, int64_t waveSize,
   return validRangeGemmGemmParamsNonAccel;
 }
 
+// The values of the `useCuMode` knob that a full or exhaustive search tries for
+// a kernel on `arch`. Architectures that can run a kernel in either WGP or CU
+// mode (supportsWgpMode) search both: which mode wins depends on the problem
+// and the tile (CU mode favours small and medium workgroups and skinny GEMMs,
+// WGP mode the large tiles), so it is decided by measurement like every other
+// tile parameter. kKnobDefault is the compiler's own default (WGP mode) and
+// comes first, so the first config of a space is unchanged. Elsewhere the knob
+// has no effect and is not searched.
+//
+// The quick space is not generated here: it replays the tables in
+// QuickTuningPerfconfigs.inc, which are built from measurements over these
+// spaces and carry `useCuMode` whenever CU mode won.
+static SmallVector<int64_t, 2> getCuModeRange(StringRef arch) {
+  if (supportsWgpMode(arch))
+    return {kKnobDefault, 1};
+  return {kKnobDefault};
+}
+
 // Keep in sync with attentionSweeps.py
 // The full space is a brute-force search for attention kernels
 //
@@ -727,6 +745,9 @@ getRangeGemmGemm(RockGemmGemmWrapperInterface gemmGemmOp, int64_t waveSize,
 // - `useReductionLayout`               (set to kKnobDefault)
 // - `useOptimizeEpilogue`              (set to kKnobDefault)
 // - `useBf16x3ForF32`                        (set to kKnobDefault)
+//
+// `useCuMode` is tuned, on the architectures that can choose (see
+// getCuModeRange).
 static void createGemmGemmTuningRangeBF(TuningParamSet *newSpace,
                                         RockGemmGemmWrapperInterface gemmGemmOp,
                                         TuningParamSetKind kind) {
@@ -741,6 +762,8 @@ static void createGemmGemmTuningRangeBF(TuningParamSet *newSpace,
   // per-tensor cap as gemm0.
   uint32_t derivedGemm1NPerBlock =
       static_cast<uint32_t>(llvm::PowerOf2Ceil(gemmGemmOp.getGemmGemmSize().o));
+  const SmallVector<int64_t, 2> cuModeRange =
+      getCuModeRange(rock::getArchValue(gemmGemmOp));
   OpBuilder b(gemmGemmOp.getContext());
   for (uint32_t gemm0MPerBlock : validRangeGemmGemmParams[0]) {
     for (uint32_t gemm0NPerBlock : validRangeGemmGemmParams[1]) {
@@ -774,23 +797,25 @@ static void createGemmGemmTuningRangeBF(TuningParamSet *newSpace,
                       for (uint32_t gridGroupSize :
                            validRangeGemmGemmParams[9]) {
                         for (uint32_t numCTAs : validRangeGemmGemmParams[10]) {
-                          auto gemmGemmParams = GemmGemmParamsAttr::get(
-                              gemmGemmOp.getContext(), gemm0MPerBlock,
-                              gemm0NPerBlock, gemm1NPerBlock, gemmKPerBlock,
-                              gemmKPack, numCTAs, numWaves, matrixInstrNonkdim,
-                              splitKFactor, numStages, wavesPerEU,
-                              gridGroupSize,
-                              /*useAsyncCopy=*/kKnobDefault,
-                              /*useBlockPingpong=*/kKnobDefault,
-                              /*useInThreadTranspose=*/kKnobDefault,
-                              /*useBufferOps=*/kKnobDefault,
-                              /*useBufferAtomics=*/kKnobDefault,
-                              /*useReductionLayout=*/kKnobDefault,
-                              /*useOptimizeEpilogue=*/kKnobDefault,
-                              /*useBf16x3ForF32=*/kKnobDefault);
-                          newSpace->tuningRange.insert(
-                              cast<RockTuningParamAttrInterface>(
-                                  gemmGemmParams));
+                          for (int64_t useCuMode : cuModeRange) {
+                            auto gemmGemmParams = GemmGemmParamsAttr::get(
+                                gemmGemmOp.getContext(), gemm0MPerBlock,
+                                gemm0NPerBlock, gemm1NPerBlock, gemmKPerBlock,
+                                gemmKPack, numCTAs, numWaves,
+                                matrixInstrNonkdim, splitKFactor, numStages,
+                                wavesPerEU, gridGroupSize,
+                                /*useAsyncCopy=*/kKnobDefault,
+                                /*useBlockPingpong=*/kKnobDefault,
+                                /*useInThreadTranspose=*/kKnobDefault,
+                                /*useBufferOps=*/kKnobDefault,
+                                /*useBufferAtomics=*/kKnobDefault,
+                                /*useReductionLayout=*/kKnobDefault,
+                                /*useOptimizeEpilogue=*/kKnobDefault,
+                                /*useBf16x3ForF32=*/kKnobDefault, useCuMode);
+                            newSpace->tuningRange.insert(
+                                cast<RockTuningParamAttrInterface>(
+                                    gemmGemmParams));
+                          }
                         }
                       }
                     }
@@ -908,6 +933,9 @@ computeOptimalSplitKFactors(RockGemmWrapperInterface gemmOp,
 // - `useReductionLayout`               (set to kKnobDefault)
 // - `useOptimizeEpilogue`              (set to kKnobDefault)
 // - `useBf16x3ForF32`                        (set to kKnobDefault)
+//
+// `useCuMode` is tuned, on the architectures that can choose (see
+// getCuModeRange).
 static void createGemmTuningRangeBF(TuningParamSet *newSpace,
                                     RockGemmWrapperInterface gemmOp,
                                     TuningParamSetKind kind) {
@@ -930,6 +958,8 @@ static void createGemmTuningRangeBF(TuningParamSet *newSpace,
   GemmLdsKeySet ldsBlacklistSet =
       LdsBlacklist::lookupGemm(rock::getArchValue(gemmOp), info.gemmAType);
 
+  const SmallVector<int64_t, 2> cuModeRange =
+      getCuModeRange(rock::getArchValue(gemmOp));
   OpBuilder b(gemmOp.getContext());
   for (uint32_t gemmMPerBlock : params[0]) {
     for (uint32_t gemmNPerBlock : params[1]) {
@@ -965,25 +995,32 @@ static void createGemmTuningRangeBF(TuningParamSet *newSpace,
                   for (int64_t wavesPerEU : params[6]) {
                     for (int64_t gridGroupSize : params[7]) {
                       for (uint32_t numCTAs : params[8]) {
-                        auto gemmParams = GemmParamsAttr::get(
-                            b.getContext(), gemmMPerBlock, gemmNPerBlock,
-                            gemmKPerBlock, gemmKPack, numCTAs, numWaves,
-                            matrixInstrNonkdim, splitKFactor, numStages,
-                            wavesPerEU, gridGroupSize,
-                            /*useAsyncCopy=*/kKnobDefault,
-                            /*useBlockPingpong=*/kKnobDefault,
-                            /*useInThreadTranspose=*/kKnobDefault,
-                            /*useBufferOps=*/kKnobDefault,
-                            /*useBufferAtomics=*/kKnobDefault,
-                            /*useReductionLayout=*/kKnobDefault,
-                            /*useOptimizeEpilogue=*/kKnobDefault,
-                            /*useBf16x3ForF32=*/kKnobDefault);
+                        // Build the config for one wavefront execution mode.
+                        auto makeParams = [&](int64_t useCuMode) {
+                          return GemmParamsAttr::get(
+                              b.getContext(), gemmMPerBlock, gemmNPerBlock,
+                              gemmKPerBlock, gemmKPack, numCTAs, numWaves,
+                              matrixInstrNonkdim, splitKFactor, numStages,
+                              wavesPerEU, gridGroupSize,
+                              /*useAsyncCopy=*/kKnobDefault,
+                              /*useBlockPingpong=*/kKnobDefault,
+                              /*useInThreadTranspose=*/kKnobDefault,
+                              /*useBufferOps=*/kKnobDefault,
+                              /*useBufferAtomics=*/kKnobDefault,
+                              /*useReductionLayout=*/kKnobDefault,
+                              /*useOptimizeEpilogue=*/kKnobDefault,
+                              /*useBf16x3ForF32=*/kKnobDefault, useCuMode);
+                        };
+                        // The performance filter looks at the tile, not at the
+                        // execution mode, so it runs once per tile.
                         if (kind == TuningParamSetKind::Full &&
-                            failed(tuningInfo->couldBePerformant(info,
-                                                                 gemmParams)))
+                            failed(tuningInfo->couldBePerformant(
+                                info, makeParams(kKnobDefault))))
                           continue;
-                        newSpace->tuningRange.insert(
-                            cast<RockTuningParamAttrInterface>(gemmParams));
+                        for (int64_t useCuMode : cuModeRange)
+                          newSpace->tuningRange.insert(
+                              cast<RockTuningParamAttrInterface>(
+                                  makeParams(useCuMode)));
                       }
                     }
                   }

@@ -150,6 +150,13 @@ struct TritonOptions : public PassPipelineOptions<TritonOptions> {
            "rocMLIR store-tail heuristic, 0=off, 1=unconditionally on. Not "
            "tuned."),
       init(kKnobDefault)};
+  PassOptions::Option<int64_t> useCuMode{
+      *this, "useCuMode",
+      desc("Wavefront execution mode on architectures that support both WGP "
+           "and CU mode (rock::supportsWgpMode). kKnobDefault=-1 keeps the "
+           "compiler default (WGP), 0=WGP, 1=CU. Ignored elsewhere. Must match "
+           "the backend pipeline's useCuMode."),
+      init(kKnobDefault)};
 };
 
 /// Adds the `triton` pipeline to the `OpPassManager`.
@@ -195,6 +202,13 @@ struct BackendOptions : public PassPipelineOptions<BackendOptions> {
       desc("Override AMDGPU expert-scheduling codegen flag "
            "(kKnobDefault=arch default (on for gfx1250), 0=off, 1=on). "
            "Debug-only override; not a perfConfig knob."),
+      init(kKnobDefault)};
+  PassOptions::Option<int64_t> useCuMode{
+      *this, "useCuMode",
+      desc("Wavefront execution mode on architectures that support both WGP "
+           "and CU mode (rock::supportsWgpMode). kKnobDefault=-1 keeps the "
+           "compiler default (WGP), 0=WGP, 1=CU. Ignored elsewhere. Must match "
+           "the triton pipeline's useCuMode."),
       init(kKnobDefault)};
 };
 
