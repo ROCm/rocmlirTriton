@@ -81,6 +81,20 @@ llvm.func @invariant_load(%arg0: f32, %arg1: !llvm.ptr {llvm.noalias, llvm.reado
 
 // -----
 
+// Read-only arguments arrive in the constant address space.
+
+// CHECK-LABEL: @invariant_load_constant
+llvm.func @invariant_load_constant(%arg0: !llvm.ptr<4> {llvm.noalias, llvm.readonly}, %arg1: !llvm.ptr<1> {llvm.noalias, llvm.writeonly}) attributes {rock.kernel} {
+  // CHECK: llvm.load
+  // CHECK-SAME: invariant
+  // CHECK-SAME: alias_scopes
+  %v = llvm.load %arg0 : !llvm.ptr<4> -> f32
+  llvm.store %v, %arg1 : f32, !llvm.ptr<1>
+  llvm.return
+}
+
+// -----
+
 // CHECK-LABEL: @atomic_metadata
 llvm.func @atomic_metadata(%arg0: !llvm.ptr<1> {llvm.noalias}, %arg1: i32, %arg2: i32) attributes {rock.kernel} {
   // CHECK: llvm.atomicrmw

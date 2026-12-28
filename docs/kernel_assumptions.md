@@ -66,6 +66,11 @@ Loads from `readonly` arguments are marked `invariant`. The data behind
 a readonly pointer does not change for the duration of the kernel
 execution, so the backend can freely reorder or CSE these loads.
 
+On RDNA, the same guarantee lets `RockTensorToTritonPtr` give `readonly`
+arguments `!tt.ptr<T, "constant">`, which lowers to the AMDGPU constant
+address space (4). All other arguments stay in the global address space (1).
+Both are 64-bit addresses, so callers pass pointers the same way.
+
 ### 1.7 Relaxed atomic ordering
 
 All `atomicrmw` and `cmpxchg` operations are set to:

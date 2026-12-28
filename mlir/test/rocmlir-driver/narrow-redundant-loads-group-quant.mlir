@@ -18,11 +18,11 @@
 
 // The packed weights and the activations read a distinct element per lane, so
 // they keep the full tile.
-// CHECK: tt.load %{{.*}} : tensor<16x128x!tt.ptr<i8>>
+// CHECK: tt.load %{{.*}} : tensor<16x128x!tt.ptr<i8{{(, "constant")?}}>>
 
 // The scale is constant across the tile's 32 K positions, so it is read once
 // and broadcast back over them.
-// CHECK: %[[SCALE:.*]] = tt.load %{{.*}} : tensor<1x128x!tt.ptr<f16>>
+// CHECK: %[[SCALE:.*]] = tt.load %{{.*}} : tensor<1x128x!tt.ptr<f16{{(, "constant")?}}>>
 // CHECK: tt.broadcast %[[SCALE]] : tensor<1x128xf16> -> tensor<32x128xf16>
 
 module {

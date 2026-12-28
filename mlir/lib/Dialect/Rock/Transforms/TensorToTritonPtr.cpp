@@ -25,6 +25,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/Rock/IR/AmdArchDb.h"
+#include "mlir/Dialect/Rock/IR/GetRockInfo.h"
 #include "mlir/Dialect/Rock/IR/Rock.h"
 #include "mlir/Dialect/Rock/Passes.h"
 
@@ -283,14 +285,23 @@ LogicalResult RockTensorToTritonPtrPass::processFunction(
     return success();
 
   // Build the new pointer-based signature. Every tensor argument becomes a
-  // !tt.ptr.
+  // !tt.ptr. Read-only ones are never clobbered while the kernel runs, which
+  // the constant address space tells Triton and LLVM. RDNA only: the
+  // direct-to-LDS loads of gfx950 and gfx1250 require a global pointer.
+  FailureOr<StringAttr> arch = rock::getArchOnFunc(funcOp);
+  bool useConstantPtrs = succeeded(arch) && rock::isRDNA(arch->getValue());
   SmallVector<Type> newInputTypes;
-  for (Type inputType : funcType.getInputs()) {
-    if (auto tensorType = dyn_cast<RankedTensorType>(inputType))
+  for (auto [i, inputType] : llvm::enumerate(funcType.getInputs())) {
+    if (auto tensorType = dyn_cast<RankedTensorType>(inputType)) {
+      bool isConstant =
+          useConstantPtrs &&
+          funcOp.getArgAttr(i, LLVM::LLVMDialect::getReadonlyAttrName());
       newInputTypes.push_back(triton::PointerType::get(
-          tensorType.getElementType(), PtrAddrSpace::Global));
-    else
+          tensorType.getElementType(),
+          isConstant ? PtrAddrSpace::Constant : PtrAddrSpace::Global));
+    } else {
       newInputTypes.push_back(inputType);
+    }
   }
 
   auto newFuncType =

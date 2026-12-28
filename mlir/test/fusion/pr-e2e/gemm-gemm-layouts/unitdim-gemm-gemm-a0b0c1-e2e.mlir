@@ -10,8 +10,8 @@
 // EMITKEY: -t f32 -transA false -transB false -transC true -transO false -g 1 -m 32 -n 64 -k 1 -gemmO 8
 
 // The k=1 operands are read once and broadcast, not as redundant full tiles.
-// NARROWED-DAG: tt.load {{.*}} : tensor<{{[0-9]+}}x1x!tt.ptr<f32>
-// NARROWED-DAG: tt.load {{.*}} : tensor<1x{{[0-9]+}}x!tt.ptr<f32>
+// NARROWED-DAG: tt.load {{.*}} : tensor<{{[0-9]+}}x1x!tt.ptr<f32{{(, "constant")?}}>
+// NARROWED-DAG: tt.load {{.*}} : tensor<1x{{[0-9]+}}x!tt.ptr<f32{{(, "constant")?}}>
 
 module {
   func.func @test(%arg0: !migraphx.shaped<1x32x1xf32, 32x1x1>, %arg1: !migraphx.shaped<1x1x64xf32, 64x1x1>, %arg2: !migraphx.shaped<1x64x8xf32, 512x1x64>) -> !migraphx.shaped<1x32x8xf32, 256x8x1> attributes {rock.kernel} {
