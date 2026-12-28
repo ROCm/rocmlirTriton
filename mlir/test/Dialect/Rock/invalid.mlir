@@ -386,3 +386,14 @@ func.func @nongemm_params_zero_stages(%arg0: tensor<64xf32>) -> tensor<64xf32>
                 rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 1, colsPerBlock = 64, numStages = 0>} {
   return %arg0 : tensor<64xf32>
 }
+
+// -----
+
+// COM: NonGemmParamsAttr: 0 asks the lowering to choose the group, and a
+// COM: group is otherwise a count of row blocks
+func.func @nongemm_params_negative_group(%arg0: tensor<64xf32>) -> tensor<64xf32>
+    attributes {rock.kernel, rock.nongemm,
+                // expected-error @+1 {{gridGroupSize must not be negative, got -1}}
+                rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 1, colsPerBlock = 64, gridGroupSize = -1>} {
+  return %arg0 : tensor<64xf32>
+}

@@ -400,3 +400,12 @@ func.func @nongemm_params_round_trip(%arg0: tensor<64xf32>) -> tensor<64xf32>
                 rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 4, colsPerBlock = 1024, numWaves = 4, numStages = 2>} {
   return %arg0 : tensor<64xf32>
 }
+
+// A non-default `gridGroupSize` is printed; the default 0 is elided above.
+// CHECK-LABEL: func.func @nongemm_params_grid_group_round_trip
+// CHECK-SAME: rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 16>
+func.func @nongemm_params_grid_group_round_trip(%arg0: tensor<64xf32>) -> tensor<64xf32>
+    attributes {rock.kernel, rock.nongemm,
+                rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 16>} {
+  return %arg0 : tensor<64xf32>
+}

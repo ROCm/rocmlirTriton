@@ -176,6 +176,38 @@ func.func @copy_only(%arg0: tensor<256xf32>, %dest: tensor<256xf32>) -> tensor<2
 
 // -----
 
+// A flat map has one row of blocks, so there is nothing to walk in groups.
+func.func @flat_map_with_pinned_group(%arg0: tensor<1024xf32>, %dest: tensor<1024xf32>) -> tensor<1024xf32>
+    attributes {rock.kernel, rock.nongemm,
+                rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 1, colsPerBlock = 256, gridGroupSize = 2>} {
+  %0 = math.absf %arg0 : tensor<1024xf32>
+  // expected-error @+1 {{rock.nongemm_params has gridGroupSize 2, but only a map tiled in 2-D walks its grid in groups}}
+  %1 = rock.store %0 to %dest by set : tensor<1024xf32> -> tensor<1024xf32> to tensor<1024xf32>
+  return %1 : tensor<1024xf32>
+}
+
+// -----
+
+// A group has to tile the row blocks exactly for the walk to stay a transform
+// map: 128 rows of 32 are 4 row blocks, which do not split into threes.
+#grp_in = #rock.transform_map<affine_map<(d0, d1) -> (d0 * 128 + d1)> by [<Unmerge{64, 128} ["a", "b"] at [0, 1] -> ["flat"] at [0]>] bounds = [64, 128] -> [8192]>
+#grp_swap = #rock.transform_map<affine_map<(d0, d1) -> (d1, d0)> by [<PassThrough ["b", "a"] at [0, 1] -> ["b", "a"] at [1, 0]>] bounds = [128, 64] -> [64, 128]>
+#grp_flat = #rock.transform_map<affine_map<(d0) -> (d0 floordiv 64, d0 mod 64)> by [<Merge{128, 64} ["flat"] at [0] -> ["b", "a"] at [0, 1]>] bounds = [8192] -> [128, 64]>
+
+func.func @group_not_dividing_row_blocks(%arg0: tensor<8192xf32>, %arg1: tensor<8192xf32>, %dest: tensor<8192xf32>) -> tensor<8192xf32>
+    attributes {rock.kernel, rock.nongemm,
+                rock.nongemm_params = #rock.nongemm_params<rowsPerBlock = 32, colsPerBlock = 32, gridGroupSize = 3>} {
+  %0 = rock.transform %arg0 by #grp_in : tensor<8192xf32> to tensor<64x128xf32>
+  %1 = rock.transform %0 by #grp_swap : tensor<64x128xf32> to tensor<128x64xf32>
+  %2 = rock.transform %1 by #grp_flat : tensor<128x64xf32> to tensor<8192xf32>
+  %3 = arith.addf %2, %arg1 : tensor<8192xf32>
+  // expected-error @+1 {{rock.nongemm_params has gridGroupSize 3, which does not divide the 4 row blocks of the grid}}
+  %4 = rock.store %3 to %dest by set : tensor<8192xf32> -> tensor<8192xf32> to tensor<8192xf32>
+  return %4 : tensor<8192xf32>
+}
+
+// -----
+
 // Rows exist to make a cross-lane combine cheap, and a map has none; a pinned
 // `rowsPerBlock` would only cap the vector width each thread loads with.
 func.func @map_with_pinned_rows(%arg0: tensor<1024xf32>, %dest: tensor<1024xf32>) -> tensor<1024xf32>

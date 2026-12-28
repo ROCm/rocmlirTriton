@@ -68,5 +68,38 @@ mlir::rock::chooseNonGemmParams(MLIRContext *ctx, Type elemType, bool hasReduce,
       rowsPerBlock, llvm::bit_ceil(static_cast<uint64_t>(numRows)));
 
   return NonGemmParamsAttr::get(ctx, rowsPerBlock, colsPerBlock,
-                                kNonGemmNumWaves, kNonGemmNumStages);
+                                kNonGemmNumWaves, kNonGemmNumStages,
+                                /*gridGroupSize=*/0);
+}
+
+int64_t mlir::rock::chooseGridGroupSize(
+    int64_t rowBlocks, int64_t rowsPerBlock, int64_t transposedRunBytes,
+    int64_t transposedStrideBytes, int64_t outputStrideBytes,
+    int64_t footprintBytes, int64_t cacheBytes, int64_t dramInterleaveBytes) {
+  int64_t strideThreshold = dramInterleaveBytes / 2;
+  // A kernel whose buffers stay in the last-level cache does not go back to
+  // DRAM between neighbouring tiles, and a transposed input whose row stride
+  // is not aligned to the conflict threshold already spreads across channels
+  // under the plain walk.
+  if (rowBlocks <= 1 || footprintBytes <= cacheBytes || strideThreshold <= 0 ||
+      transposedStrideBytes <= 0 ||
+      transposedStrideBytes % strideThreshold != 0)
+    return 1;
+  // When only the transposed input conflicts, saturate the full interleave
+  // window; when both strides conflict (or the transposed stride only hits
+  // half the window), balance at half the window.
+  int64_t targetBytes = (transposedStrideBytes % dramInterleaveBytes == 0 &&
+                         outputStrideBytes % strideThreshold != 0)
+                            ? dramInterleaveBytes
+                            : strideThreshold;
+  int64_t bytesPerRowBlock = std::max<int64_t>(
+      1, rowsPerBlock * std::max<int64_t>(1, transposedRunBytes));
+  int64_t target = std::max<int64_t>(1, targetBytes / bytesPerRowBlock);
+  target = std::min(target, rowBlocks);
+  // The group has to tile the row blocks exactly for the walk to stay a
+  // transform map, so settle for the largest group size that divides them.
+  for (int64_t group = target; group > 1; --group)
+    if (rowBlocks % group == 0)
+      return group;
+  return 1;
 }

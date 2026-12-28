@@ -31,8 +31,10 @@ enum class MatrixAccelKind {
   None,       /// No hardware acceleration available
   MFMA,       /// AMD CDNA Matrix Fused Multiply-Add
   WMMA,       /// AMD RDNA Wave Matrix Multiply-Accumulate
-  ScaledMFMA, /// AMD CDNA4 Scaled Matrix Fused Multiply-Add (F8/F6/F4 with scales)
-  ScaledWMMA  /// AMD gfx1250 Scaled Wave Matrix Multiply-Accumulate (F8/F4 with scales)
+  ScaledMFMA, /// AMD CDNA4 Scaled Matrix Fused Multiply-Add (F8/F6/F4 with
+              /// scales)
+  ScaledWMMA  /// AMD gfx1250 Scaled Wave Matrix Multiply-Accumulate (F8/F4 with
+              /// scales)
 };
 
 /// Whether this operand and scale combination is legal for scaled WMMA on
@@ -76,8 +78,8 @@ getMatrixAccelKind(StringRef arch, Type inputTypeA, Type inputTypeB,
                    std::optional<int64_t> quantBlockSize = std::nullopt);
 
 /// Get the matrix acceleration kind for a GEMM operation.
-/// Note: This does not check for scale types - use the full getMatrixAccelKind()
-/// with explicit scale types for scaled operations.
+/// Note: This does not check for scale types - use the full
+/// getMatrixAccelKind() with explicit scale types for scaled operations.
 MatrixAccelKind getMatrixAccelKind(StringRef arch,
                                    RockGemmWrapperInterface gemmOp);
 
@@ -177,6 +179,12 @@ int64_t getLDSSize(StringRef arch);
 /// has not published are estimated from their closest published sibling, or
 /// fall back to the maximum across their ISA family.
 int64_t getLastLevelCacheSize(StringRef arch);
+
+/// Get the DRAM channel-interleave window in bytes for this chip — the
+/// contiguous run length that spans all memory channels and avoids power-of-2
+/// stride conflicts. Half of this window is the minimum stride alignment that
+/// triggers grouping and the balanced run target when both strides conflict.
+int64_t getDramInterleaveBytes(StringRef arch);
 
 /// Whether the architecture supports multi-CTA
 bool supportsMultiCTALaunch(StringRef arch);
