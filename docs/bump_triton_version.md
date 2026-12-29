@@ -544,13 +544,25 @@ one of four sources:
 
 Prefer Triton when the question is whether Triton will do something, even if
 LLVM gives a different answer: the two disagree on purpose in places (LLVM
-gives gfx1250-strict multicast, which Triton does not use). Use LLVM only for numbers Triton has no opinion on, pinned
-to Triton's wave size where the answer depends on it.
+gives gfx1250-strict multicast, which Triton does not use). Use LLVM only for
+numbers Triton has no opinion on, pinned to Triton's wave size where the answer
+depends on it.
 
-The golden table in `mlir/unittests/Dialect/Rock/AmdArchDbGoldenTests.cpp`
-pins every arch-only query for every supported chip. A Triton or LLVM bump that
-moves a value fails there with the chip and column named; update the cell only
-once the new value is understood.
+`mlir/unittests/Dialect/Rock/AmdArchDbGoldenTests.cpp` holds two golden tables.
+One pins every arch-only query for every supported chip; the other pins the
+queries that depend on operand types (`getMatrixAccelKind` for f16, fp8 and the
+scaled fp8 / fp4 formats, `getAccelInstrMinKDim`, and the 16-bit accumulator
+predicate). Both are also run against the triple and `:feature` spellings of
+each chip. A Triton or LLVM bump that moves a value fails there with the chip
+and column named; update the cell only once the new value is understood.
+
+`gfx1250-strict` has its own rows and test. It answers every arch-only query
+like `gfx1250`, but Triton hides the WMMA instructions the variant disables
+(`getUnsupportedWmmaFeatures`). Only the 16-bit accumulator predicate passes
+that restriction to Triton's table. The matrix-acceleration probes do not, so
+their f16 / fp8 K cells for `gfx1250-strict` are the unrestricted chip's, while
+Triton upcasts those dots and picks another instruction. If a bump changes the
+restricted set, check those cells by hand.
 
 When architecture support changes upstream (new family, removed family, or
 family rename/reclassification), this file needs review.
@@ -571,6 +583,8 @@ For new-family additions (e.g. a hypothetical RDNA5 / CDNA5), use this checklist
 | `getWaveSize()` / `getLDSSize()` / `supportsTDM()` / `supportsMultiCTALaunch()` | Delegate to `TargetFeatures`, so they should work automatically if Triton adds the arch. Verify, in particular that `getSharedMemorySize()` has a case for the family rather than its 64 KiB default. |
 | `isCDNA()` / `isRDNA()` | Delegate to `triton::amdgpu::isCDNA` / `isRDNA`, and `isCDNA()` picks the tuning space. Re-check the classification on every bump: a family moving between the two switches resizes the space with no build error. |
 | `tritonLowersTanhToNativeInst()` | Not a hardware property but a mirror of a Triton guard; see section 5.4.2 before adding the new family to either arm of the switch. |
+| `getMaxKpack()` | Add the new `ISAFamily` case: 1 if Triton does not support `kpack != 1` there (CDNA4 and newer), 2 otherwise. |
+| `supports16BitAccumulation()` | Reads Triton's WMMA table, but only on WMMA v3 and later. The table is wider than what `chooseWmmaInstruction` (`AccelerateAMDMatmul.cpp`) emits: on WMMA v1 / v2 it has 16-bit accumulators, yet Triton offers `{f16,f16,f16}` only `if (wmmaVersion == 3)` and widens a 16-bit accumulator to f32 otherwise. The version gate keeps Rock from asking for an accumulator type Triton then undoes. When a bump makes `chooseWmmaInstruction` offer 16-bit accumulators on an older version, lift the gate for it (and the `Supports16BitAccumulation` and `gridwise_gemm_to_blockwise_accum_16` expectations). |
 
 Additionally, `mlir/test/common_utils/amd_arch_db/binding.cpp` will need to have
 its `py::enum_<ISAFamily>(...).value(...)` enum updated as well. That module is
@@ -629,9 +643,12 @@ if (rock::supportsTDM(arch))
 
 If there is no `rock` equivalent function to check that hardware feature, then implement a new function in `AmdArchDb.cpp` and use it.
 
-AmdArchDb queries treat a chip Triton does not know as a programming error.
-Where an arch string comes from outside the compiler (C API, command line),
-check it with `rock::isKnownArch` first.
+AmdArchDb queries treat a chip Triton does not know (one Rock dropped, such as
+gfx906, gfx908, gfx1010 or gfx1030, or a typo) as an error: C++ stops with a
+fatal error that names the arch, and the `amd_arch_db` pybind module raises
+`ValueError`. Where an arch string comes from outside the compiler (C API,
+command line, the device a lit run finds), check it with `rock::isKnownArch` /
+`amd_arch_db.is_known_arch` first.
 
 The same rule holds for the performance scripts under
 `mlir/utils/performance/`: classify an arch with the `amd_arch_db` pybind
