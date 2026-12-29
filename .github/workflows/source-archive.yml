@@ -4,6 +4,9 @@ name: Source Archive
 # Points FETCHCONTENT_BASE_DIR to <source>/external to place dependencies
 # *inside* the source tree, so CPack's source generator picks them up.
 #
+# On develop, the notify-migraphx job then tells ROCm/AMDMIGraphX about the
+# new archive, so that repository opens a PR to use it.
+#
 # NOTE for consumers of the archive: because the *-subbuild/ stamp directories
 # are stripped, a plain `cmake -B build -DFETCHCONTENT_BASE_DIR=external` on an
 # unpacked archive would re-download the dependencies. Add
@@ -100,3 +103,45 @@ jobs:
             echo "- tag: \`${TAG}\`"
             echo "- download: ${url}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Tells ROCm/AMDMIGraphX that a new archive is out. Its "Bump rocmlirTriton"
+  # workflow (bump-rocmlirtriton.yaml) then opens the PR that moves
+  # requirements.txt to it right away, instead of at its next hourly check.
+  # That workflow decides whether to bump; this job only starts it.
+  notify-migraphx:
+    needs: source-archive
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    # The app key below can write to AMDMIGraphX, so it is stored in this
+    # environment, which only develop may use.
+    environment: migraphx-bump
+    steps:
+      - name: Check the setup
+        if: vars.GH_APP_MIGRAPHX_BOT_PR_WRITE_CLIENT_ID == ''
+        run: |
+          echo "::warning::The migraphx-bump environment has no GH_APP_MIGRAPHX_BOT_PR_WRITE_CLIENT_ID variable, so AMDMIGraphX is not told about this release. Its hourly check still picks it up."
+
+      - name: Generate a token
+        id: app-token
+        if: vars.GH_APP_MIGRAPHX_BOT_PR_WRITE_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.GH_APP_MIGRAPHX_BOT_PR_WRITE_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_MIGRAPHX_BOT_PR_WRITE_PRIVATE_KEY }}
+          owner: ROCm
+          repositories: AMDMIGraphX
+          # Sending a repository_dispatch event needs contents: write.
+          permission-contents: write
+
+      - name: Notify AMDMIGraphX
+        if: vars.GH_APP_MIGRAPHX_BOT_PR_WRITE_CLIENT_ID != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: source-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          jq -n --arg tag "${TAG}" '{event_type: "rocmlirtriton-release", client_payload: {tag: $tag}}' |
+            gh api -X POST repos/ROCm/AMDMIGraphX/dispatches --input -
+          echo "Sent rocmlirtriton-release for ${TAG} to ROCm/AMDMIGraphX."
