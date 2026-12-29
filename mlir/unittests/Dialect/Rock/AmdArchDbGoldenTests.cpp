@@ -24,6 +24,9 @@
 #include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 
 #include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/MLIRContext.h"
 
 #include "gtest/gtest.h"
 
@@ -156,6 +159,103 @@ const ArchRow kGolden[] = {
 };
 // clang-format on
 
+
+/// Every operand-type-dependent AmdArchDb query, evaluated for one arch
+/// string. The operand types are fixed: f16, f8E4M3FN, scaled f8E4M3FN (E8M0
+/// scales) and scaled f4E2M1FN (E4M3 scales, the gfx1250-only format).
+struct TypedRow {
+  const char *chip;
+  MatrixAccelKind f16;
+  MatrixAccelKind fp8;
+  MatrixAccelKind fp8Scaled;
+  MatrixAccelKind fp4E4M3Scaled;
+  /// getAccelInstrMinKDim for f16 x f16 at a 16x16 tile; -1 when none.
+  int64_t f16MinK;
+  /// getAccelInstrMinKDim for f8E4M3FN x f8E4M3FN at a 16x16 tile; -1 when none.
+  int64_t fp8MinK;
+  /// Whether Triton emits a WMMA with a 16-bit accumulator for these inputs.
+  bool f16AccF16;
+  bool bf16AccBf16;
+  bool fp8AccF16;
+};
+
+struct TypedEnv {
+  MLIRContext ctx;
+  Type f16 = Float16Type::get(&ctx);
+  Type bf16 = BFloat16Type::get(&ctx);
+  Type fp8 = Float8E4M3FNType::get(&ctx);
+  Type fp8e5 = Float8E5M2Type::get(&ctx);
+  Type fp4 = Float4E2M1FNType::get(&ctx);
+  Type e8m0 = Float8E8M0FNUType::get(&ctx);
+  Type e4m3 = fp8;
+};
+
+int64_t minKOrNone(FailureOr<int64_t> k) { return failed(k) ? -1 : *k; }
+
+TypedRow typedSnapshot(const char *chip, StringRef arch) {
+  TypedEnv e;
+  return TypedRow{
+      chip,
+      getMatrixAccelKind(arch, e.f16, e.f16),
+      getMatrixAccelKind(arch, e.fp8, e.fp8),
+      getMatrixAccelKind(arch, e.fp8, e.fp8, e.e8m0, e.e8m0),
+      getMatrixAccelKind(arch, e.fp4, e.fp4, e.e4m3, e.e4m3),
+      minKOrNone(getAccelInstrMinKDim(arch, e.f16, e.f16, 16)),
+      minKOrNone(getAccelInstrMinKDim(arch, e.fp8, e.fp8, 16)),
+      supports16BitAccumulation(arch, e.f16, e.f16, e.f16),
+      supports16BitAccumulation(arch, e.bf16, e.bf16, e.bf16),
+      supports16BitAccumulation(arch, e.fp8, e.fp8e5, e.f16),
+  };
+}
+
+void expectTypedRowEq(const TypedRow &expected, const TypedRow &actual) {
+#define ROW_EQ(field) EXPECT_EQ(expected.field, actual.field) << #field
+  ROW_EQ(f16);
+  ROW_EQ(fp8);
+  ROW_EQ(fp8Scaled);
+  ROW_EQ(fp4E4M3Scaled);
+  ROW_EQ(f16MinK);
+  ROW_EQ(fp8MinK);
+  ROW_EQ(f16AccF16);
+  ROW_EQ(bf16AccBf16);
+  ROW_EQ(fp8AccF16);
+#undef ROW_EQ
+}
+
+// clang-format off
+//
+// Columns, in order:
+//   chip, f16, fp8, fp8 + E8M0 scales, fp4 + E4M3 scales, f16 min K, fp8 min K,
+//   f16 acc in f16, bf16 acc in bf16, fp8 acc in f16
+//
+// gfx90a / gfx942 report MFMA for OCP fp8 because Triton rewrites those inputs
+// to f16 on MFMA v<=3; archSupportsAccelFp8 is the native-fp8 question.
+constexpr MatrixAccelKind N = MatrixAccelKind::None, M = MatrixAccelKind::MFMA,
+                          W = MatrixAccelKind::WMMA,
+                          SM = MatrixAccelKind::ScaledMFMA,
+                          SW = MatrixAccelKind::ScaledWMMA;
+const TypedRow kTypedGolden[] = {
+  {"gfx90a",          M, M, M,  N,  16, 16, F, F, F},
+  {"gfx942",          M, M, M,  N,  16, 16, F, F, F},
+  {"gfx950",          M, M, SM, N,  16, 32, F, F, F},
+  {"gfx1100",         W, N, N,  N,  16, -1, F, F, F},
+  {"gfx1101",         W, N, N,  N,  16, -1, F, F, F},
+  {"gfx1102",         W, N, N,  N,  16, -1, F, F, F},
+  {"gfx1151",         W, N, N,  N,  16, -1, F, F, F},
+  {"gfx1170",         W, W, W,  N,  16, 16, F, F, F},
+  {"gfx1200",         W, W, W,  N,  16, 16, F, F, F},
+  {"gfx1201",         W, W, W,  N,  16, 16, F, F, F},
+  {"gfx1250",         W, W, SW, SW, 32, 64, T, F, T},
+  // gfx1250-strict has no WMMA with an f16 / bf16 / fp8 accumulator, which is
+  // the only thing it changes here. Its restricted-instruction set also drops
+  // the f16 and fp8 WMMAs with an f32 accumulator, so Triton upcasts those dots
+  // and uses a different instruction; the matrix-acceleration probes ignore
+  // the restriction, so the K cells below are those of the unrestricted chip.
+  {"gfx1250-strict",  W, W, SW, SW, 32, 64, F, F, F},
+  {"gfx1251",         W, W, SW, SW, 32, 64, T, F, T},
+};
+// clang-format on
+
 } // namespace
 
 TEST(AmdArchDbGoldenTest, PerChipTable) {
@@ -180,4 +280,81 @@ TEST(AmdArchDbGoldenTest, ArchSpellingsAgree) {
       expectRowEq(expected, snapshot(expected.chip, spelling));
     }
   }
+}
+
+TEST(AmdArchDbGoldenTest, TypedPerChipTable) {
+  for (const TypedRow &expected : kTypedGolden) {
+    SCOPED_TRACE(expected.chip);
+    expectTypedRowEq(expected, typedSnapshot(expected.chip, expected.chip));
+  }
+}
+
+TEST(AmdArchDbGoldenTest, TypedArchSpellingsAgree) {
+  for (const TypedRow &expected : kTypedGolden) {
+    std::string chip = expected.chip;
+    for (const std::string &spelling : {
+             "amdgcn-amd-amdhsa:" + chip,
+             "amdgcn-amd-amdhsa:" + chip + ":sramecc+:xnack-",
+             chip + ":xnack+",
+         }) {
+      SCOPED_TRACE(spelling);
+      expectTypedRowEq(expected, typedSnapshot(expected.chip, spelling));
+    }
+  }
+}
+
+// gfx1250-strict is a code-object variant of gfx1250: every query agrees with
+// the base chip except the ones that ask Triton's WMMA table, which hides the
+// instructions the variant disables.
+TEST(AmdArchDbGoldenTest, Gfx1250StrictOnlyDiffersInDisabledWmma) {
+  TypedRow base = typedSnapshot("gfx1250", "gfx1250");
+  TypedRow strict = typedSnapshot("gfx1250-strict", "gfx1250-strict");
+  EXPECT_TRUE(base.f16AccF16);
+  EXPECT_TRUE(base.fp8AccF16);
+  EXPECT_FALSE(strict.f16AccF16);
+  EXPECT_FALSE(strict.bf16AccBf16);
+  EXPECT_FALSE(strict.fp8AccF16);
+  // Everything else agrees, including the scaled formats, which the variant
+  // keeps.
+  EXPECT_EQ(base.f16, strict.f16);
+  EXPECT_EQ(base.fp8, strict.fp8);
+  EXPECT_EQ(base.fp8Scaled, strict.fp8Scaled);
+  EXPECT_EQ(base.fp4E4M3Scaled, strict.fp4E4M3Scaled);
+  EXPECT_TRUE(isKnownArch("gfx1250-strict"));
+  EXPECT_TRUE(isKnownArch("amdgcn-amd-amdhsa:gfx1250-strict:sramecc+"));
+}
+
+TEST(AmdArchDbGoldenTest, EveryTableChipIsKnown) {
+  for (const ArchRow &row : kGolden)
+    EXPECT_TRUE(isKnownArch(row.chip)) << row.chip;
+  for (const TypedRow &row : kTypedGolden)
+    EXPECT_TRUE(isKnownArch(row.chip)) << row.chip;
+}
+
+// Chips Triton dropped (gfx906, gfx908, gfx1010, gfx1030) and strings that
+// name no chip at all have no ISA family. isKnownArch says so without
+// aborting, and every other query reports the arch in a fatal error rather
+// than guessing an answer.
+TEST(AmdArchDbGoldenTest, DroppedArchesAreUnknown) {
+  for (const char *arch :
+       {"gfx906", "gfx908", "gfx1010", "gfx1030", "gfx999", "badarch", ""})
+    EXPECT_FALSE(isKnownArch(arch)) << arch;
+}
+
+TEST(AmdArchDbGoldenDeathTest, DroppedArchesAreAnError) {
+  constexpr const char *kMsg = "unsupported AMD GPU architecture 'gfx908'";
+  EXPECT_DEATH((void)getArch("gfx908"), kMsg);
+  EXPECT_DEATH((void)isCDNA("gfx908"), kMsg);
+  EXPECT_DEATH((void)getMfmaVersion("gfx908"), kMsg);
+  EXPECT_DEATH((void)getWmmaVersion("gfx908"), kMsg);
+  EXPECT_DEATH((void)getWaveSize("gfx908"), kMsg);
+  EXPECT_DEATH((void)getLDSSize("gfx908"), kMsg);
+  EXPECT_DEATH((void)getMinNumCU("gfx908"), kMsg);
+  EXPECT_DEATH((void)getMaxNumChiplets("gfx908"), kMsg);
+  EXPECT_DEATH((void)getMaxWavesPerEU("gfx908"), kMsg);
+  EXPECT_DEATH((void)getVGPRsPerEU("gfx908"), kMsg);
+  EXPECT_DEATH((void)getBufferNumRecordsWidth("gfx908"), kMsg);
+  EXPECT_DEATH((void)getMaxKpack("gfx908"), kMsg);
+  EXPECT_DEATH((void)supportsTDM("gfx908"), kMsg);
+  EXPECT_DEATH((void)archSupportsAccelFp8("gfx908"), kMsg);
 }
