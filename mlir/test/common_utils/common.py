@@ -86,6 +86,10 @@ def apply_arch_features(config, lit_config):
                         (', '.join(distinct), config.arch))
 
     chip = config.arch.split(':')[0]
+    if not amd_arch_db.is_known_arch(chip):
+        lit_config.fatal("device architecture '%s' is not supported by rocMLIR "
+                         "(it has no Triton ISA family); set HIP_VISIBLE_DEVICES "
+                         "to select a supported device." % chip)
     config.arch_support_accel_fp8 = amd_arch_db.arch_supports_accel_fp8(chip)
     config.arch_support_scaled_gemm = amd_arch_db.arch_supports_scaled_gemm(chip)
     config.arch_support_non_k_packed_scaled_input = (

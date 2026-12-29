@@ -64,7 +64,8 @@ static TargetFeatures getTargetFeatures(StringRef arch) {
 static TargetFeatures getKnownTargetFeatures(StringRef arch) {
   TargetFeatures features = getTargetFeatures(arch);
   if (features.getISAFamily() == ISAFamily::Unknown)
-    llvm_unreachable("Unknown chip");
+    llvm::report_fatal_error(llvm::Twine("unsupported AMD GPU architecture '") +
+                             arch + "'");
   return features;
 }
 
