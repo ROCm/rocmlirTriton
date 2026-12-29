@@ -147,10 +147,14 @@ int64_t getMaxNumChiplets(StringRef arch);
 /// Infer the active chiplet count from the architecture and live CU count.
 int64_t inferNumChiplets(StringRef arch, int64_t numCUs);
 
-/// Get maximum number of waves per EU per arch
+/// Get maximum number of waves per EU per arch, from LLVM's AMDGPU target
+/// parser.
 int64_t getMaxWavesPerEU(StringRef arch);
 
-/// Get the SIMD VGPR file size per execution unit for this arch.
+/// Get the SIMD VGPR file size per execution unit for this arch, at the wave
+/// size Triton compiles for, from LLVM's AMDGPU target parser. This is the
+/// register file the backend allocates against, so a budget derived from it
+/// matches what compiles without spilling.
 int64_t getVGPRsPerEU(StringRef arch);
 
 /// Whether this architecture has any FP8 matrix-acceleration intrinsics
