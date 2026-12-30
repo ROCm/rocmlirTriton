@@ -513,9 +513,21 @@ static std::vector<uint32_t> computeKPerBlock(RockGemmWrapperInterface gemmOp,
   return kList;
 }
 
+static std::vector<uint32_t> computeNumCTAs(StringRef arch,
+                                            int64_t maxNumCTAs) {
+  int64_t limit =
+      maxNumCTAs > 0 ? maxNumCTAs : rock::getDefaultTuningMaxNumCTAs(arch);
+  limit = std::min<int64_t>(limit, rock::getMaxNumCTAs(arch));
+  std::vector<uint32_t> numCTAsList;
+  for (int64_t n = 1; n <= limit; n *= 2)
+    numCTAsList.push_back(n);
+  return numCTAsList;
+}
+
 static std::vector<std::vector<uint32_t>>
 getRangeGemm(RockGemmWrapperInterface gemmOp, int64_t waveSize,
-             int64_t maxWavesPerEU, TuningParamSetKind kind) {
+             int64_t maxWavesPerEU, TuningParamSetKind kind,
+             int64_t maxNumCTAs) {
   auto mPerBlock = computeDPerBlock(gemmOp, kind, GemmMNDim::M);
   auto nPerBlock = computeDPerBlock(gemmOp, kind, GemmMNDim::N);
   std::vector<uint32_t> numWavesRange = computeNumWaves(kind, waveSize);
@@ -543,9 +555,7 @@ getRangeGemm(RockGemmWrapperInterface gemmOp, int64_t waveSize,
 
   // The K/block axis is not returned here: it depends on the (m,n) tile and is
   // built per tile by computeKPerBlock in createGemmTuningRangeBF.
-  std::vector<uint32_t> numCTAsList;
-  for (uint32_t n = 1; n <= rock::getMaxNumCTAs(arch); n *= 2)
-    numCTAsList.push_back(n);
+  std::vector<uint32_t> numCTAsList = computeNumCTAs(arch, maxNumCTAs);
 
   std::vector<std::vector<uint32_t>> validRangeCdnaParams = {
       mPerBlock,              // M/block
@@ -602,7 +612,7 @@ getRangeGemm(RockGemmWrapperInterface gemmOp, int64_t waveSize,
 
 static std::vector<std::vector<uint32_t>>
 getRangeGemmGemm(RockGemmGemmWrapperInterface gemmGemmOp, int64_t waveSize,
-                 TuningParamSetKind kind) {
+                 TuningParamSetKind kind, int64_t maxNumCTAs) {
   std::vector<uint32_t> numWavesRange = computeNumWaves(kind, waveSize);
   auto mPerBlock = computeDPerBlock(gemmGemmOp, kind, GemmMNDim::M);
   auto nPerBlock = computeDPerBlock(gemmGemmOp, kind, GemmMNDim::N);
@@ -639,9 +649,7 @@ getRangeGemmGemm(RockGemmGemmWrapperInterface gemmGemmOp, int64_t waveSize,
                                      std::end(kMatrixInstrNonkdims))
              : std::vector<uint32_t>{0};
 
-  std::vector<uint32_t> numCTAsList;
-  for (uint32_t n = 1; n <= rock::getMaxNumCTAs(arch); n *= 2)
-    numCTAsList.push_back(n);
+  std::vector<uint32_t> numCTAsList = computeNumCTAs(arch, maxNumCTAs);
 
   // kpack > 1 is not supported on certain architectures.
   std::vector<uint32_t> kPackList;
@@ -750,10 +758,11 @@ static SmallVector<int64_t, 2> getCuModeRange(StringRef arch) {
 // getCuModeRange).
 static void createGemmGemmTuningRangeBF(TuningParamSet *newSpace,
                                         RockGemmGemmWrapperInterface gemmGemmOp,
-                                        TuningParamSetKind kind) {
+                                        TuningParamSetKind kind,
+                                        int64_t maxNumCTAs) {
   auto waveSize = rock::getWaveSize(rock::getArchValue(gemmGemmOp));
   const std::vector<std::vector<uint32_t>> validRangeGemmGemmParams =
-      getRangeGemmGemm(gemmGemmOp, waveSize, kind);
+      getRangeGemmGemm(gemmGemmOp, waveSize, kind, maxNumCTAs);
   // gemm1's untiled N tile: PowerOf2Ceil(head dim of V) (see
   // PopulateParamsGemmGemm::getGemm1Params). GemmGemmSize::o is that
   // head-dim-of-V, already extracted transpose-aware. A tuned nPerBlockG1 of 0
@@ -797,6 +806,9 @@ static void createGemmGemmTuningRangeBF(TuningParamSet *newSpace,
                       for (uint32_t gridGroupSize :
                            validRangeGemmGemmParams[9]) {
                         for (uint32_t numCTAs : validRangeGemmGemmParams[10]) {
+                          if (!isTileSplittableAcrossCTAs(
+                                  gemm0MPerBlock, gemm0NPerBlock, numCTAs))
+                            continue;
                           for (int64_t useCuMode : cuModeRange) {
                             auto gemmGemmParams = GemmGemmParamsAttr::get(
                                 gemmGemmOp.getContext(), gemm0MPerBlock,
@@ -938,13 +950,14 @@ computeOptimalSplitKFactors(RockGemmWrapperInterface gemmOp,
 // getCuModeRange).
 static void createGemmTuningRangeBF(TuningParamSet *newSpace,
                                     RockGemmWrapperInterface gemmOp,
-                                    TuningParamSetKind kind) {
+                                    TuningParamSetKind kind,
+                                    int64_t maxNumCTAs) {
   auto info = PopulateParamsInfo::fromOp(gemmOp);
 
   int64_t maxWavesPerEU = rock::getMaxWavesPerEU(rock::getArchValue(gemmOp));
   int64_t waveSize = rock::getWaveSize(rock::getArchValue(gemmOp));
   const std::vector<std::vector<uint32_t>> params =
-      getRangeGemm(gemmOp, waveSize, maxWavesPerEU, kind);
+      getRangeGemm(gemmOp, waveSize, maxWavesPerEU, kind, maxNumCTAs);
 
   auto tuningInfo = std::make_unique<PopulateParams>();
   bool isNonAccel = !rock::hasAccel(rock::getArchValue(gemmOp), gemmOp);
@@ -995,6 +1008,9 @@ static void createGemmTuningRangeBF(TuningParamSet *newSpace,
                   for (int64_t wavesPerEU : params[6]) {
                     for (int64_t gridGroupSize : params[7]) {
                       for (uint32_t numCTAs : params[8]) {
+                        if (!isTileSplittableAcrossCTAs(gemmMPerBlock,
+                                                        gemmNPerBlock, numCTAs))
+                          continue;
                         // Build the config for one wavefront execution mode.
                         auto makeParams = [&](int64_t useCuMode) {
                           return GemmParamsAttr::get(
@@ -1073,7 +1089,75 @@ createGemmGemmTuningRangeQuick(TuningParamSet *newSpace,
   }
 }
 
-TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind) {
+TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind,
+                                        int64_t maxNumCTAs) {
+  TuningSpaceOptions options;
+  options.maxNumCTAs = maxNumCTAs;
+  return createTunableParamSpace(mod, kind, options);
+}
+
+static GemmParamsAttr withNumCTAs(GemmParamsAttr p, int64_t numCTAs) {
+  return GemmParamsAttr::get(
+      p.getContext(), p.getMPerBlock(), p.getNPerBlock(), p.getKPerBlock(),
+      p.getKpack(), numCTAs, p.getNumWaves(), p.getMatrixInstrNonkdim(),
+      p.getSplitKFactor(), p.getNumStages(), p.getWavesPerEU(),
+      p.getGridGroupSize(), p.getUseAsyncCopy(), p.getUseBlockPingpong(),
+      p.getUseInThreadTranspose(), p.getUseBufferOps(), p.getUseBufferAtomics(),
+      p.getUseReductionLayout(), p.getUseOptimizeEpilogue(),
+      p.getUseBf16x3ForF32(), p.getUseCuMode());
+}
+
+// Rewrites the candidates of a gemm or convolution space for the numCTAs
+// request in `options`. A candidate is only offered a clustered copy when
+// rocMLIR can split its tile across CTAs on the target arch (currently MI450 /
+// gfx1250), and the original stays in the space so a request never leaves it
+// empty.
+static void applyTuningSpaceRequest(ModuleOp mod, TuningParamSet *space,
+                                    const TuningSpaceOptions &options) {
+  if (options.numCTAsRequest == 0)
+    return;
+  RockGemmWrapperInterface gemmOp;
+  mod->walk([&](RockGemmWrapperInterface op) {
+    gemmOp = op;
+    return WalkResult::interrupt();
+  });
+  if (!gemmOp)
+    return;
+  SmallVector<GemmParamsAttr> candidates;
+  for (RockTuningParamAttrInterface param : space->tuningRange) {
+    auto gemmParams = dyn_cast<GemmParamsAttr>(param);
+    if (!gemmParams)
+      return;
+    candidates.push_back(gemmParams);
+  }
+  StringRef arch = rock::getArchValue(gemmOp);
+
+  int64_t clamped = std::min(options.numCTAsRequest, rock::getMaxNumCTAs(arch));
+  llvm::SetVector<GemmParamsAttr> clustered;
+  for (GemmParamsAttr p : candidates) {
+    if (clamped <= 1) {
+      if (p.getNumCTAs() == 1)
+        clustered.insert(p);
+      continue;
+    }
+    if (p.getNumCTAs() == clamped) {
+      clustered.insert(p);
+    } else if (p.getNumCTAs() == 1) {
+      if (isTileSplittableAcrossCTAs(p.getMPerBlock(), p.getNPerBlock(),
+                                     clamped))
+        clustered.insert(withNumCTAs(p, clamped));
+      clustered.insert(p);
+    }
+  }
+
+  space->tuningRange.clear();
+  for (GemmParamsAttr p : clustered)
+    space->tuningRange.insert(cast<RockTuningParamAttrInterface>(p));
+}
+
+TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind,
+                                        const TuningSpaceOptions &options) {
+  int64_t maxNumCTAs = options.maxNumCTAs;
   struct TuningParamSet *newSpace;
   newSpace = new TuningParamSet();
 
@@ -1089,7 +1173,7 @@ TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind) {
         switch (kind) {
         case TuningParamSetKind::Full:
         case TuningParamSetKind::Exhaustive:
-          createGemmTuningRangeBF(newSpace, op, kind);
+          createGemmTuningRangeBF(newSpace, op, kind, maxNumCTAs);
           // Full and exhaustive tuning must include every quick-tuning config
           // so they cannot produce a worse search space than quick tuning.
           [[fallthrough]];
@@ -1105,7 +1189,7 @@ TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind) {
         switch (kind) {
         case TuningParamSetKind::Full:
         case TuningParamSetKind::Exhaustive:
-          createGemmGemmTuningRangeBF(newSpace, op, kind);
+          createGemmGemmTuningRangeBF(newSpace, op, kind, maxNumCTAs);
           // Full and exhaustive tuning must include every quick-tuning config
           // so they cannot produce a worse search space than quick tuning.
           [[fallthrough]];
@@ -1119,6 +1203,7 @@ TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind) {
     llvm::report_fatal_error("Expected to find GEMM, convolution, attention, "
                              "gemm+gemm or conv+gemm op, and didn't.");
   }
+  applyTuningSpaceRequest(mod, newSpace, options);
   return newSpace;
 }
 
@@ -2397,6 +2482,28 @@ LogicalResult getTuningProblemStr(ModuleOp mod, SmallVectorImpl<char> &out) {
       return serializeWithFusionInfo(gemmGemmOp);
   }
   return failure();
+}
+
+LogicalResult getTuningProblemStr(ModuleOp mod,
+                                  const TuningSpaceOptions &options,
+                                  SmallVectorImpl<char> &out) {
+  if (failed(getTuningProblemStr(mod, out)))
+    return failure();
+  llvm::raw_svector_ostream problemOS(out);
+  if (options.numCTAsRequest > 1) {
+    // Keyed by what the space offers, so requests the arch clamps to the same
+    // value share a key. Non-MI450 archs (and ops applyTuningSpaceRequest does
+    // not rewrite) clamp to 1 and keep the plain key.
+    int64_t effective = 1;
+    mod->walk([&](RockGemmWrapperInterface op) {
+      effective = std::min(options.numCTAsRequest,
+                           rock::getMaxNumCTAs(rock::getArchValue(op)));
+      return WalkResult::interrupt();
+    });
+    if (effective > 1)
+      problemOS << " -numCTAs " << effective;
+  }
+  return success();
 }
 
 bool tuningTableUpdate(TuningTable *perfTable, StringRef problem,

@@ -691,6 +691,11 @@ int64_t mlir::rock::getMaxNumCTAs(StringRef arch) {
   return 16;
 }
 
+int64_t mlir::rock::getDefaultTuningMaxNumCTAs(StringRef arch) {
+  (void)arch;
+  return 1;
+}
+
 // Triton's HIPOptions currently normalizes kpack to 1 only for gfx950 in
 // compiler.py. Instead of updating Pipelines.cpp, we make this function
 // available here since rock uses this helper earlier for tuning and perf-config

@@ -182,8 +182,13 @@ int64_t getLastLevelCacheSize(StringRef arch);
 bool supportsMultiCTALaunch(StringRef arch);
 
 /// Get maximum number of CTAs for cluster launch.
-/// Returns 1 if multi-CTA is not supported.
+/// Returns 1 if multi-CTA is not supported (16 on gfx1250).
 int64_t getMaxNumCTAs(StringRef arch);
+
+/// Largest numCTAs the tuner tries when the caller does not ask for one.
+/// Clusters are opt-in (1 by default) because candidates with numCTAs > 1
+/// require a launcher that performs cluster dispatch.
+int64_t getDefaultTuningMaxNumCTAs(StringRef arch);
 
 /// Get the maximum supported `kpack` perf-config value for this arch.
 int64_t getMaxKpack(StringRef arch);

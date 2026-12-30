@@ -8,9 +8,11 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Rock/IR/AmdArchDb.h"
 #include "mlir/Dialect/Rock/IR/Rock.h"
 #include "mlir/Dialect/Rock/Tuning/GridwiseGemmParams.h"
 #include "mlir/Dialect/Rock/Tuning/RockTuning.h"
+#include "mlir/Dialect/Rock/utility/loweringUtils.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -808,4 +810,140 @@ TEST(PerfConfigOrderingGemmTest, TuningSpaceHasNoNonPow2KDivisorsOnGfx950) {
   for (int64_t kPerBlock : kValues)
     EXPECT_TRUE(llvm::isPowerOf2_64(static_cast<uint64_t>(kPerBlock)))
         << "gfx950 must not offer non-pow2 kPerBlock=" << kPerBlock;
+}
+
+// --- MI450 (gfx1250) numCTAs requests and tile splittability ---
+
+namespace {
+std::unique_ptr<TuningParamSet>
+makeSpaceWithOptions(TuningSpaceGemmEnv &e, TuningParamSetKind kind,
+                     const TuningSpaceOptions &options) {
+  return std::unique_ptr<TuningParamSet>(
+      createTunableParamSpace(*e.module, kind, options));
+}
+} // namespace
+
+TEST(PerfConfigOrderingGemmTest, IsTileSplittableAcrossCTAs) {
+  // Single CTA does no splitting, so even small or non-pow2 tiles pass.
+  EXPECT_TRUE(isTileSplittableAcrossCTAs(1, 64, 1));
+  EXPECT_TRUE(isTileSplittableAcrossCTAs(48, 48, 1));
+
+  // Power-of-two tiles with >= 16x16 per CTA after alternating M, N splits.
+  EXPECT_TRUE(isTileSplittableAcrossCTAs(32, 16, 2));
+  EXPECT_FALSE(isTileSplittableAcrossCTAs(16, 32, 2));
+  EXPECT_TRUE(isTileSplittableAcrossCTAs(32, 32, 4));
+  EXPECT_FALSE(isTileSplittableAcrossCTAs(32, 16, 4));
+  EXPECT_TRUE(isTileSplittableAcrossCTAs(64, 64, 16));
+  EXPECT_FALSE(isTileSplittableAcrossCTAs(64, 32, 16));
+
+  // Non-power-of-two M/N tiles are rejected for multi-CTA clusters.
+  EXPECT_FALSE(isTileSplittableAcrossCTAs(96, 64, 2));
+  EXPECT_FALSE(isTileSplittableAcrossCTAs(64, 96, 2));
+}
+
+TEST(PerfConfigOrderingGemmTest, NumCTAsRequestGeneratesClusteredOnGfx1250) {
+  TuningSpaceGemmEnv e([](OpBuilder &b) { return b.getF16Type(); },
+                       /*m=*/256, /*n=*/256, /*k=*/256, "gfx1250");
+  TuningSpaceOptions baseOpts;
+  auto base = makeSpaceWithOptions(e, TuningParamSetKind::Quick, baseOpts);
+  ASSERT_FALSE(base->tuningRange.empty());
+  for (auto param : base->tuningRange)
+    EXPECT_EQ(cast<GemmParamsAttr>(param).getNumCTAs(), 1);
+
+  // Requesting numCTAs=4 offers clustered copies ahead of their originals
+  // for every splittable tile, and keeps originals so the space stays non-empty.
+  TuningSpaceOptions req4;
+  req4.numCTAsRequest = 4;
+  auto space4 = makeSpaceWithOptions(e, TuningParamSetKind::Quick, req4);
+  bool sawClustered = false;
+  bool sawUnclustered = false;
+  for (size_t i = 0; i < space4->tuningRange.size(); ++i) {
+    auto p = cast<GemmParamsAttr>(space4->tuningRange[i]);
+    if (p.getNumCTAs() == 4) {
+      sawClustered = true;
+      EXPECT_TRUE(
+          isTileSplittableAcrossCTAs(p.getMPerBlock(), p.getNPerBlock(), 4));
+      ASSERT_LT(i + 1, space4->tuningRange.size());
+      auto next = cast<GemmParamsAttr>(space4->tuningRange[i + 1]);
+      EXPECT_EQ(next.getNumCTAs(), 1);
+      EXPECT_EQ(next.getMPerBlock(), p.getMPerBlock());
+      EXPECT_EQ(next.getNPerBlock(), p.getNPerBlock());
+    } else {
+      EXPECT_EQ(p.getNumCTAs(), 1);
+      sawUnclustered = true;
+    }
+  }
+  EXPECT_TRUE(sawClustered);
+  EXPECT_TRUE(sawUnclustered);
+
+  // Requests above gfx1250's cap (16) clamp to 16.
+  TuningSpaceOptions req32;
+  req32.numCTAsRequest = 32;
+  auto space32 = makeSpaceWithOptions(e, TuningParamSetKind::Quick, req32);
+  bool saw16 = false;
+  for (auto param : space32->tuningRange) {
+    int64_t n = cast<GemmParamsAttr>(param).getNumCTAs();
+    EXPECT_TRUE(n == 1 || n == 16) << "unexpected numCTAs=" << n;
+    if (n == 16)
+      saw16 = true;
+  }
+  EXPECT_TRUE(saw16);
+}
+
+TEST(PerfConfigOrderingGemmTest, NumCTAsRequestOneStripsClusteredOnGfx1250) {
+  TuningSpaceGemmEnv e([](OpBuilder &b) { return b.getF16Type(); },
+                       /*m=*/256, /*n=*/256, /*k=*/256, "gfx1250");
+  TuningSpaceOptions opts;
+  opts.maxNumCTAs = 4;
+  opts.numCTAsRequest = 1;
+  auto space = makeSpaceWithOptions(e, TuningParamSetKind::Full, opts);
+  ASSERT_FALSE(space->tuningRange.empty());
+  for (auto param : space->tuningRange)
+    EXPECT_EQ(cast<GemmParamsAttr>(param).getNumCTAs(), 1);
+}
+
+TEST(PerfConfigOrderingGemmTest, NumCTAsRequestIsNoOpOffMI450) {
+  for (StringRef arch : {"gfx942", "gfx950", "gfx1200"}) {
+    TuningSpaceGemmEnv e([](OpBuilder &b) { return b.getF16Type(); },
+                         /*m=*/256, /*n=*/256, /*k=*/256, arch);
+    TuningSpaceOptions opts;
+    opts.numCTAsRequest = 4;
+    auto space = makeSpaceWithOptions(e, TuningParamSetKind::Quick, opts);
+    ASSERT_FALSE(space->tuningRange.empty()) << arch;
+    for (auto param : space->tuningRange)
+      EXPECT_EQ(cast<GemmParamsAttr>(param).getNumCTAs(), 1) << arch;
+  }
+}
+
+TEST(PerfConfigOrderingGemmTest, TuningProblemKeyWithNumCTAsRequest) {
+  TuningSpaceGemmEnv mi450([](OpBuilder &b) { return b.getF16Type(); },
+                           /*m=*/256, /*n=*/256, /*k=*/256, "gfx1250");
+  SmallString<ROCMLIR_TUNING_KEY_BUFSZ> plain, req1, req4, req16, req32;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*mi450.module, plain)));
+  TuningSpaceOptions opts;
+  opts.numCTAsRequest = 1;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*mi450.module, opts, req1)));
+  EXPECT_EQ(req1, plain);
+
+  opts.numCTAsRequest = 4;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*mi450.module, opts, req4)));
+  EXPECT_EQ(req4, (plain + " -numCTAs 4").str());
+
+  // Requests above the arch cap (16) clamp to the same key.
+  opts.numCTAsRequest = 16;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*mi450.module, opts, req16)));
+  opts.numCTAsRequest = 32;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*mi450.module, opts, req32)));
+  EXPECT_EQ(req16, (plain + " -numCTAs 16").str());
+  EXPECT_EQ(req32, req16);
+
+  // Non-MI450 archs clamp to 1 and keep the plain key.
+  TuningSpaceGemmEnv cdna4([](OpBuilder &b) { return b.getF16Type(); },
+                           /*m=*/256, /*n=*/256, /*k=*/256, "gfx950");
+  SmallString<ROCMLIR_TUNING_KEY_BUFSZ> cdna4Plain, cdna4Req4;
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*cdna4.module, cdna4Plain)));
+  opts.numCTAsRequest = 4;
+  ASSERT_TRUE(
+      succeeded(getTuningProblemStr(*cdna4.module, opts, cdna4Req4)));
+  EXPECT_EQ(cdna4Req4, cdna4Plain);
 }

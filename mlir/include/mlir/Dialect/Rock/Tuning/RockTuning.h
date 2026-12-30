@@ -51,7 +51,26 @@ struct TuningParamSet {
   KernelType primaryOpType;
 };
 
-TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind);
+// `maxNumCTAs` bounds the numCTAs values the Full and Exhaustive spaces try:
+// 1, 2, 4, ... up to it, capped by what the arch supports. 0 selects the arch
+// default (see getDefaultTuningMaxNumCTAs).
+TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind,
+                                        int64_t maxNumCTAs = 0);
+
+// What the caller wants from the tuning space beyond the base kind. Requests
+// the arch or the problem cannot honor produce no clustered copies, and a
+// request never leaves the space empty.
+struct TuningSpaceOptions {
+  // Bound for the numCTAs the Full and Exhaustive spaces try; 0 is the arch
+  // default.
+  int64_t maxNumCTAs = 0;
+  // 0 leaves numCTAs to the space. 1 keeps only unclustered candidates. N > 1
+  // offers a copy of each splittable gemm candidate at min(N, the arch maximum)
+  // CTAs, ahead of the original it came from.
+  int64_t numCTAsRequest = 0;
+};
+TuningParamSet *createTunableParamSpace(ModuleOp mod, TuningParamSetKind kind,
+                                        const TuningSpaceOptions &options);
 // Get a parameters from the set of tunable parameters.
 bool tuningGetParam(TuningParamSet *tuningSpace, unsigned pos,
                     ParamEntry *paramEntry);
@@ -72,6 +91,12 @@ struct TuningTable {
 TuningTable *tuningTableCreate();
 size_t getTuningHash(ModuleOp &mod);
 LogicalResult getTuningProblemStr(ModuleOp mod, SmallVectorImpl<char> &out);
+// The problem string plus the effective numCTAs request, so a config tuned
+// under one request is not reused under another. Requests that leave the space
+// unchanged add nothing, and the key is then the plain one.
+LogicalResult getTuningProblemStr(ModuleOp mod,
+                                  const TuningSpaceOptions &options,
+                                  SmallVectorImpl<char> &out);
 bool tuningTableUpdate(TuningTable *perfTable, StringRef problem,
                        StringRef perfConfig, float time);
 LogicalResult tuningTableLookup(TuningTable *perfTable, ModuleOp &mod,
