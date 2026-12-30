@@ -201,6 +201,13 @@ static llvm::cl::opt<rock::TuningParamSetKind> tuningSpaceKind(
     llvm::cl::value_desc("tuning space to use"),
     llvm::cl::init(rock::TuningParamSetKind::Full));
 
+static llvm::cl::opt<int64_t> maxNumCTAs(
+    "max-num-ctas",
+    llvm::cl::desc("Largest numCTAs (cluster size) the tuning space tries, "
+                   "capped by the arch limit; 0 uses the arch default (1, "
+                   "opt-in)"),
+    llvm::cl::init(0));
+
 static llvm::cl::opt<unsigned> rep(
     "rep",
     llvm::cl::desc("Target benchmark time in milliseconds. The number of "
@@ -579,6 +586,7 @@ struct BenchmarkParams {
   bool showStats;
   bool showAllMeasurements;
   rock::TuningParamSetKind tuningSpaceKind;
+  int64_t maxNumCTAs;
   unsigned numCompileThreads;
   std::string benchmarkConfig;
   bool verifyPasses;
@@ -1478,6 +1486,7 @@ static LogicalResult runTuningLoop(ModuleOp source) {
                                            showStats,
                                            showAllMeasurements,
                                            tuningSpaceKind,
+                                           maxNumCTAs,
                                            numCompileThreads,
                                            benchmarkConfig,
                                            verifyPasses,
@@ -1502,8 +1511,8 @@ static LogicalResult runTuningLoop(ModuleOp source) {
     } else {
       // Tuning mode - get configs from tuning space
       std::unique_ptr<rock::TuningParamSet> tuningSpace(
-          rock::createTunableParamSpace(source,
-                                        benchmarkParams.tuningSpaceKind));
+          rock::createTunableParamSpace(source, benchmarkParams.tuningSpaceKind,
+                                        benchmarkParams.maxNumCTAs));
 
       if (tuningSpace->tuningRange.empty()) {
         llvm::errs() << "Tuning range is empty\n";
@@ -1953,6 +1962,7 @@ static LogicalResult runBenchmarkFromArtifacts(StringRef dir) {
   benchmarkParams.showStats = showStats;
   benchmarkParams.showAllMeasurements = showAllMeasurements;
   benchmarkParams.tuningSpaceKind = rock::TuningParamSetKind::Full;
+  benchmarkParams.maxNumCTAs = maxNumCTAs;
   benchmarkParams.numCompileThreads = numCompileThreads;
   benchmarkParams.benchmarkConfig = benchmarkConfig;
   benchmarkParams.verifyPasses = verifyPasses;

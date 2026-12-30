@@ -104,6 +104,11 @@ LogicalResult validatePerfConfig(Operation *op,
                                  RockTuningParamAttrInterface params,
                                  bool requirePow2MN, bool requirePow2K);
 
+/// Whether an mPerBlock x nPerBlock tile can be split across `numCTAs` CTAs
+/// while giving every CTA at least a 16x16 WMMA tile.
+bool isTileSplittableAcrossCTAs(int64_t mPerBlock, int64_t nPerBlock,
+                                int64_t numCTAs);
+
 // Heuristic to determine if every element in the output would be written by the
 // backward data convolution algorithm.
 bool isEveryElementWrittenBwdData(ArrayRef<int64_t> strideDims,

@@ -31,22 +31,8 @@ using namespace mlir;
 
 MLIR_CAPI_EXPORTED MlirRockTuningSpace
 mlirRockTuningSpaceCreate(MlirModule module, RocmlirTuningParamSetKind kind) {
-  struct rock::TuningParamSet *newParams;
-  rock::TuningParamSetKind ourKind;
-  switch (kind) {
-  case RocmlirTuningParamSetKindQuick:
-    ourKind = rock::TuningParamSetKind::Quick;
-    break;
-  case RocmlirTuningParamSetKindFull:
-    ourKind = rock::TuningParamSetKind::Full;
-    break;
-  case RocmlirTuningParamSetKindExhaustive:
-    ourKind = rock::TuningParamSetKind::Exhaustive;
-    break;
-  }
-  auto mod = unwrap(module);
-  newParams = rock::createTunableParamSpace(mod, ourKind);
-  return wrap(newParams);
+  RocmlirTuningSpaceOptions options = {};
+  return mlirRockTuningSpaceCreateWithOptions(module, kind, &options);
 }
 
 MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithOptions(
@@ -67,8 +53,22 @@ MLIR_CAPI_EXPORTED MlirRockTuningSpace mlirRockTuningSpaceCreateWithOptions(
                  << "\n";
     return wrap(static_cast<rock::TuningParamSet *>(nullptr));
   }
-  // The requests are accepted but do not reshape the space in this tree.
-  return mlirRockTuningSpaceCreate(module, kind);
+  rock::TuningSpaceOptions ourOptions;
+  ourOptions.numCTAsRequest = request;
+  rock::TuningParamSetKind ourKind;
+  switch (kind) {
+  case RocmlirTuningParamSetKindQuick:
+    ourKind = rock::TuningParamSetKind::Quick;
+    break;
+  case RocmlirTuningParamSetKindFull:
+    ourKind = rock::TuningParamSetKind::Full;
+    break;
+  case RocmlirTuningParamSetKindExhaustive:
+    ourKind = rock::TuningParamSetKind::Exhaustive;
+    break;
+  }
+  auto mod = unwrap(module);
+  return wrap(rock::createTunableParamSpace(mod, ourKind, ourOptions));
 }
 
 MLIR_CAPI_EXPORTED int64_t mlirRockGetMaxNumCTAs(MlirStringRef arch) {
@@ -180,7 +180,15 @@ MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKey(MlirModule module, char *buf,
 MLIR_CAPI_EXPORTED size_t mlirRockTuningGetKeyWithOptions(
     MlirModule module, const RocmlirTuningSpaceOptions *options, char *buf,
     size_t bufLen) {
-  return mlirRockTuningGetKey(module, buf, bufLen);
+  if (!options)
+    return mlirRockTuningGetKey(module, buf, bufLen);
+  rock::TuningSpaceOptions ourOptions;
+  ourOptions.numCTAsRequest = options->numCTAsRequest;
+  SmallString<ROCMLIR_TUNING_KEY_BUFSZ> perfStr;
+  if (failed(rock::getTuningProblemStr(unwrap(module), ourOptions, perfStr)))
+    return (size_t)(-1);
+  strncpy(buf, perfStr.c_str(), bufLen);
+  return perfStr.size();
 }
 
 MLIR_CAPI_EXPORTED

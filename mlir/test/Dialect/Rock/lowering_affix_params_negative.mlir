@@ -110,6 +110,16 @@
 // RUN: | not rocmlir-opt -rock-affix-params 2>&1 \
 // RUN: | FileCheck %s --check-prefix=NUMCTAS-TOO-LARGE
 
+// RUN: rocmlir-gen --operation gemm --arch gfx1250 -p -t f16 \
+// RUN:   --perf_config "gemm:v1:32,32,64,1,16,4,0,1,2,0,0" \
+// RUN: | not rocmlir-opt -rock-affix-params 2>&1 \
+// RUN: | FileCheck %s --check-prefix=NUMCTAS-TILE-TOO-SMALL
+
+// RUN: rocmlir-gen --operation gemm --arch gfx1250 -p -t f16 \
+// RUN:   --perf_config "gemm:v1:48,64,64,1,2,4,0,1,2,0,0" \
+// RUN: | not rocmlir-opt -rock-affix-params 2>&1 \
+// RUN: | FileCheck %s --check-prefix=NUMCTAS-NONPOW2-TILE
+
 // ---- validateNumWaves: not pow2 and > maxNumWaves -------------------------
 
 // RUN: rocmlir-gen --operation gemm --arch gfx90a -p -t f16 \
@@ -195,6 +205,8 @@
 // NUMCTAS-NON-POSITIVE:  error: numCTAs=0 must be >= 1
 // NUMCTAS-NOT-POW2:      error: numCTAs=3 must be a positive power of two
 // NUMCTAS-TOO-LARGE:     error: numCTAs=2 exceeds max (1) for amdgcn-amd-amdhsa:gfx90a
+// NUMCTAS-TILE-TOO-SMALL: error: numCTAs=16 cannot split the 32x32 tile across CTAs
+// NUMCTAS-NONPOW2-TILE:  error: numCTAs=2 cannot split the 48x64 tile across CTAs
 // NUMWAVES-NOT-POW2:     error: numWaves=3 must be a positive power of two
 // NUMWAVES-TOO-LARGE:    error: numWaves=32 * waveSize=64 exceeds max workgroup size (1024)
 // MATRIX-INSTR-BAD:      error: matrixInstrNonkdim=17 must be 0 (heuristic) or a positive power of two

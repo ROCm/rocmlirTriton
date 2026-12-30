@@ -87,6 +87,22 @@ static LogicalResult validatePositiveValue(Operation *op, StringRef name,
   return success();
 }
 
+bool mlir::rock::isTileSplittableAcrossCTAs(int64_t mPerBlock,
+                                            int64_t nPerBlock,
+                                            int64_t numCTAs) {
+  // A single CTA does no splitting, so any tile is fine.
+  if (numCTAs <= 1)
+    return true;
+  if (!isPositivePowerOfTwo(mPerBlock) || !isPositivePowerOfTwo(nPerBlock))
+    return false;
+  constexpr int64_t kMinWmmaDim = 16;
+  int64_t splitM = 1, splitN = 1;
+  for (bool splitAlongM = true; splitM * splitN < numCTAs;
+       splitAlongM = !splitAlongM)
+    (splitAlongM ? splitM : splitN) *= 2;
+  return mPerBlock / splitM >= kMinWmmaDim && nPerBlock / splitN >= kMinWmmaDim;
+}
+
 static LogicalResult validateNumCTAs(Operation *op, int64_t numCTAs) {
   if (numCTAs < 1)
     return op->emitError() << "numCTAs=" << numCTAs << " must be >= 1";
@@ -202,6 +218,13 @@ mlir::rock::validatePerfConfig(Operation *op,
     return failure();
   if (failed(validateNumCTAs(op, params.getNumCTAs())))
     return failure();
+  if (!rock::isTileSplittableAcrossCTAs(
+          params.getMPerBlock(), params.getNPerBlock(), params.getNumCTAs()))
+    return op->emitError() << "numCTAs=" << params.getNumCTAs()
+                           << " cannot split the " << params.getMPerBlock()
+                           << "x" << params.getNPerBlock()
+                           << " tile across CTAs (requires power-of-two M/N "
+                              "and >= 16x16 per CTA)";
   if (failed(validateNumWaves(op, params.getNumWaves())))
     return failure();
   if (failed(validateMatrixInstrNonkdim(op, params.getMatrixInstrNonkdim())))

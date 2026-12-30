@@ -489,6 +489,13 @@ static llvm::cl::opt<rock::TuningParamSetKind> emitTuningSpace(
     llvm::cl::value_desc("tuning space kind to emit"),
     llvm::cl::init(rock::TuningParamSetKind::Full));
 
+static llvm::cl::opt<int64_t> emitTuningMaxNumCTAs(
+    "max-num-ctas",
+    llvm::cl::desc("Largest numCTAs (cluster size) the emitted tuning space "
+                   "tries, capped by the arch limit; 0 uses the arch default "
+                   "(1, opt-in)"),
+    llvm::cl::init(0));
+
 static llvm::cl::opt<bool> emitTuningKey(
     "emit-tuning-key",
     llvm::cl::desc(
@@ -7031,7 +7038,8 @@ int main(int argc, char **argv) {
 
   if (emitTuningSpace.getNumOccurrences() > 0) {
     std::unique_ptr<rock::TuningParamSet> tunableParams(
-        rock::createTunableParamSpace(*module, emitTuningSpace));
+        rock::createTunableParamSpace(*module, emitTuningSpace,
+                                      emitTuningMaxNumCTAs));
     SmallString<ROCMLIR_TUNING_PARAM_STRING_BUFSZ> perfConfigStr;
     for (auto param : tunableParams->tuningRange) {
       param.getPerfConfigStr(perfConfigStr);

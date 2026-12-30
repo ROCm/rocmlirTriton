@@ -25,10 +25,11 @@ extern "C" {
 // `rock.lds_carveout` kernel attribute; mlirRockTuningGetKeyWithOptions() keys
 // the tuning problem by those requests.
 //
-// In this tree the version 3 entry points are compatibility implementations:
-// the options are validated but do not change the tuning space, and only the
-// driver-default carveout (-1) is accepted. A tree that supports them provides
-// the real behavior behind the same signatures.
+// In this tree `numCTAsRequest` is honored on architectures with multi-CTA
+// launch support (MI450 / gfx1250), and `mlirRockTuningGetKeyWithOptions()`
+// keys the problem by the effective numCTAs request. `warpSpecialize` and
+// `mlirRockSetLDSCarveout()`/`mlirRockGetLDSCarveout()` remain compatibility
+// stubs (validated, with only the driver-default carveout -1 accepted).
 #define MLIR_ROCK_C_API_VERSION 3
 
 MLIR_DECLARE_CAPI_DIALECT_REGISTRATION(Rock, rock);
