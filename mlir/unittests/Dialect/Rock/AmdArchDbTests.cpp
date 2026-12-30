@@ -497,8 +497,7 @@ TEST(AmdArchDbTest, LegalScaledWmmaTypeComboGrid) {
         }
   // No pairing is legal on an arch without scaled WMMA, whatever its WMMA
   // version (none, v1, v2).
-  for (StringRef arch :
-       {"gfx942", "gfx950", "gfx1100", "gfx1170", "gfx1200"})
+  for (StringRef arch : {"gfx942", "gfx950", "gfx1100", "gfx1170", "gfx1200"})
     for (Type a : elems)
       for (Type sa : scales)
         for (Type b : elems)

@@ -159,7 +159,6 @@ const ArchRow kGolden[] = {
 };
 // clang-format on
 
-
 /// Every operand-type-dependent AmdArchDb query, evaluated for one arch
 /// string. The operand types are fixed: f16, f8E4M3FN, scaled f8E4M3FN (E8M0
 /// scales) and scaled f4E2M1FN (E4M3 scales, the gfx1250-only format).
@@ -171,7 +170,8 @@ struct TypedRow {
   MatrixAccelKind fp4E4M3Scaled;
   /// getAccelInstrMinKDim for f16 x f16 at a 16x16 tile; -1 when none.
   int64_t f16MinK;
-  /// getAccelInstrMinKDim for f8E4M3FN x f8E4M3FN at a 16x16 tile; -1 when none.
+  /// getAccelInstrMinKDim for f8E4M3FN x f8E4M3FN at a 16x16 tile; -1 when
+  /// none.
   int64_t fp8MinK;
   /// Whether Triton emits a WMMA with a 16-bit accumulator for these inputs.
   bool f16AccF16;
