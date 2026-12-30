@@ -1511,8 +1511,7 @@ static LogicalResult runTuningLoop(ModuleOp source) {
     } else {
       // Tuning mode - get configs from tuning space
       std::unique_ptr<rock::TuningParamSet> tuningSpace(
-          rock::createTunableParamSpace(source,
-                                        benchmarkParams.tuningSpaceKind,
+          rock::createTunableParamSpace(source, benchmarkParams.tuningSpaceKind,
                                         benchmarkParams.maxNumCTAs));
 
       if (tuningSpace->tuningRange.empty()) {

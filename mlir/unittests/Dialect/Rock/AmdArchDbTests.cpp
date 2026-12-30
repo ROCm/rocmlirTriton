@@ -655,8 +655,8 @@ TEST(AmdArchDbTest, MultiCTALaunch) {
   EXPECT_FALSE(supportsMultiCTALaunch("gfx1200")); // RDNA4
   EXPECT_TRUE(supportsMultiCTALaunch("gfx1250"));  // GFX1250
 
-  EXPECT_EQ(getMaxNumCTAs("gfx1170"), 1);        // no multi-CTA -> 1
-  EXPECT_EQ(getMaxNumCTAs("gfx1250"), 16);       // multi-CTA -> 16
+  EXPECT_EQ(getMaxNumCTAs("gfx1170"), 1);         // no multi-CTA -> 1
+  EXPECT_EQ(getMaxNumCTAs("gfx1250"), 16);        // multi-CTA -> 16
   EXPECT_EQ(getMaxNumCTAs("gfx1250-strict"), 16); // multi-CTA -> 16
 
   // Clusters are opt-in for tuning on MI450 (gfx1250) and unavailable

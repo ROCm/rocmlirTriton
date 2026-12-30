@@ -218,9 +218,8 @@ mlir::rock::validatePerfConfig(Operation *op,
     return failure();
   if (failed(validateNumCTAs(op, params.getNumCTAs())))
     return failure();
-  if (!rock::isTileSplittableAcrossCTAs(params.getMPerBlock(),
-                                        params.getNPerBlock(),
-                                        params.getNumCTAs()))
+  if (!rock::isTileSplittableAcrossCTAs(
+          params.getMPerBlock(), params.getNPerBlock(), params.getNumCTAs()))
     return op->emitError() << "numCTAs=" << params.getNumCTAs()
                            << " cannot split the " << params.getMPerBlock()
                            << "x" << params.getNPerBlock()

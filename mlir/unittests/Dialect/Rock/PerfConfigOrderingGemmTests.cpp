@@ -851,7 +851,8 @@ TEST(PerfConfigOrderingGemmTest, NumCTAsRequestGeneratesClusteredOnGfx1250) {
     EXPECT_EQ(cast<GemmParamsAttr>(param).getNumCTAs(), 1);
 
   // Requesting numCTAs=4 offers clustered copies ahead of their originals
-  // for every splittable tile, and keeps originals so the space stays non-empty.
+  // for every splittable tile, and keeps originals so the space stays
+  // non-empty.
   TuningSpaceOptions req4;
   req4.numCTAsRequest = 4;
   auto space4 = makeSpaceWithOptions(e, TuningParamSetKind::Quick, req4);
@@ -943,7 +944,6 @@ TEST(PerfConfigOrderingGemmTest, TuningProblemKeyWithNumCTAsRequest) {
   SmallString<ROCMLIR_TUNING_KEY_BUFSZ> cdna4Plain, cdna4Req4;
   ASSERT_TRUE(succeeded(getTuningProblemStr(*cdna4.module, cdna4Plain)));
   opts.numCTAsRequest = 4;
-  ASSERT_TRUE(
-      succeeded(getTuningProblemStr(*cdna4.module, opts, cdna4Req4)));
+  ASSERT_TRUE(succeeded(getTuningProblemStr(*cdna4.module, opts, cdna4Req4)));
   EXPECT_EQ(cdna4Req4, cdna4Plain);
 }
