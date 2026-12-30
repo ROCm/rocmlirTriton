@@ -8,7 +8,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir-c/Dialect/MIGraphX.h"
-#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "mlir/CAPI/IR.h"
 #include "mlir/CAPI/Pass.h"
 #include "mlir/CAPI/Registration.h"
@@ -321,10 +320,8 @@ static bool isValidLDSCarveout(int64_t ldsCarveout) {
 // does not, using `what` to say what the caller was trying to do.
 static bool isSupportedArch(llvm::StringRef archStr, llvm::StringRef what) {
   mlir::RocmDeviceName devName;
-  auto [chip, _] = mlir::rock::parseArchString(archStr);
   if (archStr.empty() || mlir::failed(devName.parse(archStr)) ||
-      mlir::triton::amdgpu::TargetFeatures(chip).getISAFamily() ==
-          mlir::triton::amdgpu::ISAFamily::Unknown) {
+      !mlir::rock::isKnownArch(archStr)) {
     llvm::errs() << "could not " << what << ": invalid architecture '"
                  << archStr << "'\n";
     return false;

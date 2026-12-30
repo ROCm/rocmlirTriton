@@ -46,44 +46,12 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 
-#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 
 using namespace mlir;
-using namespace mlir::triton::amdgpu;
 
 namespace mlir {
 namespace rock {
-
-// Keep in sync with AccelerateAMDMatmul.cpp::getMfmaVersion()
-int getMfmaVersion(ISAFamily isaFamily) {
-  switch (isaFamily) {
-  case ISAFamily::CDNA2:
-    return 2;
-  case ISAFamily::CDNA3:
-    return 3;
-  case ISAFamily::CDNA4:
-    return 4;
-  default:
-    return 0;
-  }
-}
-
-// Keep in sync with AccelerateAMDMatmul.cpp::getWmmaVersion()
-int getWmmaVersion(ISAFamily isaFamily) {
-  switch (isaFamily) {
-  case ISAFamily::RDNA3:
-    return 1;
-  case ISAFamily::RDNA4m:
-  case ISAFamily::RDNA4:
-    return 2;
-  case ISAFamily::CDNA5:
-    return 3;
-  default:
-    break;
-  }
-  return 0;
-}
 
 // Keep in sync with TT_Float in TritonTypes.td.
 bool isTTFloat(Type t) {
